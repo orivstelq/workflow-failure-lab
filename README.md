@@ -80,6 +80,29 @@ Use `wflab list --scenarios` to find scenario IDs and `wflab run --saved SCENARI
 | 3 | The run finished with a terminal workflow failure. The run summary is still written to stdout. |
 | 4 | Replay recomputed different evidence. The JSON result identifies the first mismatch. |
 
+## Compare exported recordings
+
+`wflab compare --recordings LEFT.json RIGHT.json` reads two recordings without opening a workspace or creating SQLite stores. Each input can be up to 16 MiB. Use `-` for either input, at most once. The command validates the recording format, engine, pinned scenario, and terminal status, then compares the supplied evidence. To check whether the scenario reproduces that evidence, run `wflab replay` on each recording separately.
+
+From the repository root with Go 1.27.5 and `jq`, run the synthetic reservation scenario in two temporary workspaces. Change only the stock target's policy for the second run.
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o dist/wflab ./cmd/wflab
+demo=$(mktemp -d)
+./dist/wflab example > "$demo/reservation.json"
+jq '.steps[0].policy = "idempotent"' "$demo/reservation.json" > "$demo/idempotent.json"
+
+left=$(./dist/wflab run --workspace "$demo/a" "$demo/reservation.json" | jq -er .id)
+right=$(./dist/wflab run --workspace "$demo/b" "$demo/idempotent.json" | jq -er .id)
+./dist/wflab inspect --workspace "$demo/a" --recording "$left" > "$demo/left.json"
+./dist/wflab inspect --workspace "$demo/b" --recording "$right" > "$demo/right.json"
+./dist/wflab compare --recordings "$demo/left.json" "$demo/right.json"
+```
+
+Both runs succeed. Each attempts `reserve-stock` twice and `record-notification` once. The left run commits three mutations and the right commits two. The policy change appears in `settings`. The first trace difference is `receipts[1]` at 145 ms, when the left retry decrements stock again to −2 and the right retry reports `receipt_reused`.
+
+`leftOutcome` and `rightOutcome` show the recorded outcomes, including virtual time. A comparison exits 0 even when the evidence differs or a workflow failed. Identical recordings have an empty `settings` array and a null `firstTraceDifference`.
+
 ## Build and test
 
 Use Go 1.27.5. The binary embeds its browser assets and pins the CGO-free `modernc.org/sqlite` v1.64.0 driver. Both archives report SQLite 3.54.1 with its upstream source ID. [Go patch release](https://go.dev/doc/devel/release#go1.27.5) · [Driver](https://pkg.go.dev/modernc.org/sqlite@v1.64.0) · [SQLite release](https://sqlite.org/releaselog/3_54_1.html)

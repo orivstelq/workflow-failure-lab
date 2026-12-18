@@ -369,6 +369,59 @@ func TestTargetCommitHelper(t *testing.T) {
 	t.Fatal("parent failed to terminate the helper")
 }
 
+func TestParseRecording(t *testing.T) {
+	scenario, err := Example()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := executeTest(t, scenario).Recording
+	for _, tc := range []struct {
+		name string
+		edit func(*Recording)
+		want error
+	}{
+		{"version", func(r *Recording) { r.Version++ }, ErrInvalidRecording},
+		{"engine", func(r *Recording) { r.Engine = "unknown" }, ErrInvalidRecording},
+		{"running", func(r *Recording) { r.Outcome.Status = Running }, ErrIncomplete},
+		{"incomplete", func(r *Recording) { r.Outcome.Status = Incomplete }, ErrIncomplete},
+		{"unknown outcome", func(r *Recording) { r.Outcome.Status = "unknown" }, ErrIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := valid
+			tc.edit(&record)
+			raw, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseRecording(raw); !errors.Is(err, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestCompareRecordingsUsesSuppliedEvidence(t *testing.T) {
+	left := executeTest(t, withFault(basic(), CrashAfterCommit, 0)).Recording
+	right := left
+	right.Receipts = slices.Clone(left.Receipts)
+	right.Receipts[0].Policy = Idempotent
+	right.Receipts[1].Payload = json.RawMessage(`-99`)
+
+	got := CompareRecordings(left, right)
+	if got.FirstTraceDifference == nil || got.FirstTraceDifference.Path != "receipts[1]" ||
+		string(got.RightReceipts[1].Payload) != "-99" || got.RightReceipts[0].Policy != Idempotent {
+		t.Fatalf("unexpected comparison: %+v", got)
+	}
+	raw, err := json.Marshal(right)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := Replay(raw)
+	if err != nil || replay.Mismatch == nil || replay.Mismatch.Path != "receipts[0]" {
+		t.Fatalf("replay missed changed receipt policy: %+v, %v", replay, err)
+	}
+}
+
 func TestReplayRecomputesEvidenceAndSurvivesEdits(t *testing.T) {
 	w := workspace(t)
 	saved, err := w.Save("", 0, withFault(basic(), CrashAfterCommit, 0))

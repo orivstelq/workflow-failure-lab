@@ -33,6 +33,7 @@ const usage = `Workflow Failure Lab
   wflab list [--workspace DIR] [--scenarios]
   wflab inspect [--workspace DIR] [--recording] RUN_ID
   wflab compare [--workspace DIR] LEFT_ID RIGHT_ID
+  wflab compare --recordings LEFT.json RIGHT.json
   wflab replay RECORDING.json
   wflab version
   wflab example
@@ -85,7 +86,7 @@ func execute(args []string) error {
 	f.SetOutput(io.Discard)
 	var path, saved string
 	var port int
-	var scenarios, recording bool
+	var scenarios, recording, recordings bool
 	switch command {
 	case "serve", "run", "list", "inspect", "compare":
 		f.StringVar(&path, "workspace", os.Getenv("WFLAB_WORKSPACE"), "workspace directory")
@@ -99,7 +100,9 @@ func execute(args []string) error {
 		f.BoolVar(&scenarios, "scenarios", false, "list saved scenarios")
 	case "inspect":
 		f.BoolVar(&recording, "recording", false, "export a completed run recording")
-	case "compare", "validate", "replay", "version", "example":
+	case "compare":
+		f.BoolVar(&recordings, "recordings", false, "compare two exported recordings")
+	case "validate", "replay", "version", "example":
 	default:
 		return usageError("unknown command " + command)
 	}
@@ -144,6 +147,21 @@ func execute(args []string) error {
 			return err
 		}
 		return output(map[string]any{"valid": true, "name": s.Name, "steps": len(s.Steps)})
+	case "compare":
+		if recordings {
+			if f.Arg(0) == "-" && f.Arg(1) == "-" {
+				return usageError("only one recording can be read from standard input")
+			}
+			left, err := loadRecording(f.Arg(0))
+			if err != nil {
+				return fmt.Errorf("left recording: %w", err)
+			}
+			right, err := loadRecording(f.Arg(1))
+			if err != nil {
+				return fmt.Errorf("right recording: %w", err)
+			}
+			return output(lab.CompareRecordings(left, right))
+		}
 	case "replay":
 		raw, err := load(f.Arg(0), lab.MaxRecording)
 		if err != nil {
@@ -151,10 +169,7 @@ func execute(args []string) error {
 		}
 		result, err := lab.Replay(raw)
 		if err != nil {
-			if errors.Is(err, lab.ErrInvalidRecording) || errors.Is(err, lab.ErrIncomplete) {
-				return commandError{2, err.Error()}
-			}
-			return err
+			return recordingError(err)
 		}
 		if err := output(result); err != nil {
 			return err
@@ -246,6 +261,22 @@ func execute(args []string) error {
 		return output(lab.Compare(left, right))
 	}
 	return nil
+}
+
+func recordingError(err error) error {
+	if errors.Is(err, lab.ErrInvalidRecording) || errors.Is(err, lab.ErrIncomplete) {
+		return usageError(err.Error())
+	}
+	return err
+}
+
+func loadRecording(path string) (lab.Recording, error) {
+	raw, err := load(path, lab.MaxRecording)
+	if err != nil {
+		return lab.Recording{}, err
+	}
+	recorded, err := lab.ParseRecording(raw)
+	return recorded, recordingError(err)
 }
 
 func loadScenario(path string) (lab.Scenario, error) {
