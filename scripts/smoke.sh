@@ -46,5 +46,58 @@ second=$("$binary" run --workspace "$workspace" "$checkout/idempotent.json" | jq
 "$binary" list --workspace "$workspace" | jq -e 'length == 2'
 "$binary" inspect --workspace "$workspace" --recording "$first" > "$checkout/recording.json"
 "$binary" compare --workspace "$workspace" "$first" "$second" |
-  jq -e '(.leftReceipts | length) == 3 and (.rightReceipts | length) == 2 and .settings[0].path == "scenario.steps[0].policy"'
+  tee "$checkout/saved.json" |
+  jq -e --arg first "$first" --arg second "$second" '
+    .left.id == $first and .right.id == $second and
+    (.leftReceipts | length) == 3 and (.rightReceipts | length) == 2 and
+    .settings[0].path == "scenario.steps[0].policy"'
 "$binary" replay "$checkout/recording.json" | jq -e '.verified'
+
+# Export the idempotent run from an independent workspace. A regular file
+# blocks both workspace creation and scratch replay during comparison.
+other=$("$binary" run --workspace "$checkout/other" "$checkout/idempotent.json" | jq -er .id)
+left="$checkout/recording.json"
+right="$checkout/other.json"
+"$binary" inspect --workspace "$checkout/other" --recording "$other" > "$right"
+jq '.steps[0].retryLimit = 0' "$scenario" > "$checkout/no-retry.json"
+status=0
+"$binary" run --workspace "$checkout/other" "$checkout/no-retry.json" > "$checkout/failure.json" || status=$?
+[[ "$status" == 3 ]]
+failed=$(jq -er .id "$checkout/failure.json")
+"$binary" inspect --workspace "$checkout/other" --recording "$failed" > "$checkout/failed.json"
+
+export WFLAB_WORKSPACE="$left/blocked" TMPDIR="$left/blocked"
+"$binary" compare --recordings "$left" "$right" > "$checkout/portable.json"
+jq -e --slurpfile saved "$checkout/saved.json" '
+  . == ($saved[0] | .leftOutcome = .left.outcome | .rightOutcome = .right.outcome | del(.left, .right)) and
+  .attempts == [{"step":"record-notification","left":1,"right":1},{"step":"reserve-stock","left":2,"right":2}] and
+  .firstTraceDifference.path == "receipts[1]" and
+  .firstTraceDifference.left.result.value == -2 and .firstTraceDifference.right.kind == "receipt_reused"
+' "$checkout/portable.json"
+"$binary" compare --recordings - "$right" < "$left" | cmp - "$checkout/portable.json"
+"$binary" compare --recordings "$left" - < "$left" |
+  jq -e '.settings == [] and .firstTraceDifference == null and .leftReceipts == .rightReceipts'
+"$binary" compare --recordings "$left" "$checkout/failed.json" |
+  jq -e '.rightOutcome.status == "failed" and (.rightReceipts | length) == 1 and
+    .attempts[0].right == 0 and .attempts[1].right == 1'
+jq '.events[1].token = "edited"' "$left" | "$binary" compare --recordings "$left" - |
+  jq -e '.firstTraceDifference.path == "events[1]" and .firstTraceDifference.right.token == "edited"'
+
+expect_compare_error() {
+  local expected=$1 status=0
+  shift
+  "$binary" compare --recordings "$@" > "$checkout/out" 2> "$checkout/err" || status=$?
+  [[ "$status" == "$expected" && ! -s "$checkout/out" ]]
+  jq -e '.error | length > 0' "$checkout/err"
+}
+expect_compare_error 2 - - < /dev/null
+grep -F 'standard input' "$checkout/err"
+expect_compare_error 2 "$left"
+expect_compare_error 2 "$left" "$scenario"
+jq '.scenario.workers = 0' "$left" | expect_compare_error 2 - "$right"
+jq -e '.fields[0].path == "workers"' "$checkout/err"
+jq '.engine = "unsupported"' "$right" | expect_compare_error 2 "$left" -
+expect_compare_error 2 - "$right" < /dev/null
+head -c 16777217 /dev/zero | expect_compare_error 2 "$left" -
+grep -F 'exceeds' "$checkout/err"
+expect_compare_error 1 "$left" "$checkout/missing.json"

@@ -60,6 +60,25 @@ type Recording struct {
 
 const EngineVersion = "wflab-scheduler-v1"
 
+// ParseRecording validates the format and pinned scenario. Only Replay checks
+// whether executing that scenario produces the recorded evidence.
+func ParseRecording(raw []byte) (Recording, error) {
+	var recorded Recording
+	if err := Decode(raw, &recorded, MaxRecording); err != nil {
+		return Recording{}, fmt.Errorf("%w: %v", ErrInvalidRecording, err)
+	}
+	if recorded.Version != SchemaVersion || recorded.Engine != EngineVersion {
+		return Recording{}, fmt.Errorf("%w: unsupported recording version or engine", ErrInvalidRecording)
+	}
+	if recorded.Outcome.Status != Succeeded && recorded.Outcome.Status != Failed {
+		return Recording{}, ErrIncomplete
+	}
+	if err := Validate(recorded.Scenario); err != nil {
+		return Recording{}, err
+	}
+	return recorded, nil
+}
+
 type RunSummary struct {
 	ID         string     `json:"id"`
 	ScenarioID string     `json:"scenarioId,omitempty"`
@@ -95,8 +114,18 @@ type StepAttempts struct {
 }
 
 type Comparison struct {
-	Left                 RunSummary     `json:"left"`
-	Right                RunSummary     `json:"right"`
+	Left  RunSummary `json:"left"`
+	Right RunSummary `json:"right"`
+	EvidenceComparison
+}
+
+type RecordingComparison struct {
+	LeftOutcome  Outcome `json:"leftOutcome"`
+	RightOutcome Outcome `json:"rightOutcome"`
+	EvidenceComparison
+}
+
+type EvidenceComparison struct {
 	Settings             []Difference   `json:"settings"`
 	Attempts             []StepAttempts `json:"attempts"`
 	LeftReceipts         []Receipt      `json:"leftReceipts"`
@@ -115,9 +144,21 @@ func equalJSON(a, b any) bool {
 }
 
 func Compare(left, right RunDetail) Comparison {
-	l, r := left.Recording, right.Recording
-	c := Comparison{
+	return Comparison{
 		Left: left.RunSummary, Right: right.RunSummary,
+		EvidenceComparison: compareEvidence(left.Recording, right.Recording),
+	}
+}
+
+func CompareRecordings(left, right Recording) RecordingComparison {
+	return RecordingComparison{
+		LeftOutcome: left.Outcome, RightOutcome: right.Outcome,
+		EvidenceComparison: compareEvidence(left, right),
+	}
+}
+
+func compareEvidence(l, r Recording) EvidenceComparison {
+	c := EvidenceComparison{
 		Settings: []Difference{}, Attempts: []StepAttempts{},
 		LeftReceipts: l.Receipts, RightReceipts: r.Receipts,
 		FirstTraceDifference: firstEvidenceDifference(l, r, false),
