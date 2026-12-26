@@ -415,17 +415,8 @@ type ReplayResult struct {
 }
 
 func Replay(raw []byte) (ReplayResult, error) {
-	var recorded Recording
-	if err := Decode(raw, &recorded, MaxRecording); err != nil {
-		return ReplayResult{}, fmt.Errorf("%w: %v", ErrInvalidRecording, err)
-	}
-	if recorded.Version != SchemaVersion || recorded.Engine != EngineVersion {
-		return ReplayResult{}, fmt.Errorf("%w: unsupported recording version or engine", ErrInvalidRecording)
-	}
-	if recorded.Outcome.Status != Succeeded && recorded.Outcome.Status != Failed {
-		return ReplayResult{}, ErrIncomplete
-	}
-	if err := Validate(recorded.Scenario); err != nil {
+	recorded, err := ParseRecording(raw)
+	if err != nil {
 		return ReplayResult{}, err
 	}
 	dir, err := os.MkdirTemp("", "wflab-replay-")
