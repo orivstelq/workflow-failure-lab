@@ -24,3 +24,25 @@ The application rejects unknown schemas, future versions and unexpectedly linked
 ## JSON acceptance
 
 Scenario and recording inputs must contain one valid UTF-8 JSON document. Object members must be unique, including nested input and receipt payloads. Typed field names are case-sensitive. Required recording, outcome, event and receipt fields must be present. Zero-valued evidence fields such as virtual time must be explicit, and the events and receipts must be arrays. Optional event fields, legitimately empty receipt lists, and legacy absent profile and fault lists remain supported. Arbitrary JSON values preserve number tokens, including signed 64-bit counter inputs.
+
+## Portable versions
+
+The 16 MiB recording limit applies before decode. New exports use
+schema 2 and `wflab-scheduler-v2`. They contain the typed scenario,
+its SHA-256 digest, outcome, ordered events, receipts and assertion
+findings. Fields are encoded with Go's JSON encoder, preserving number
+tokens and sorting map keys. Schema 1 with `wflab-scheduler-v1` uses
+the legacy event vocabulary and has no pinned digest or findings.
+Current assertions may be evaluated separately on old recordings.
+Unknown combinations are refused. Historical receipts are never
+assigned new acknowledgment semantics.
+
+`compare --recordings` reads two supplied histories without replaying
+them. It shows changed policies separately from the first behavioral
+difference. A receipt is ordered before its first referencing event
+at equal time. Replay includes receipt policy and returns the first
+difference with recorded and observed values under `left` and `right`.
+Import first replays in temporary stores and then executes the verified
+fixture under its original scheduler into a fresh local run ID. It
+does not continue the old execution. Incomplete runs are inspectable
+locally and cannot be exported as completed recordings.

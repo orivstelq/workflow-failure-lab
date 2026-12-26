@@ -34,3 +34,27 @@ def check_workflow(binary, policy_path, scenario):
 ```
 
 No daemon, network connection or user workspace is needed. The build embeds the scheduler and the SQLite target. Test reports from these actions cannot establish how an uninstrumented external system behaves.
+
+## Additional business properties
+
+Set the scenario's optional `assertions` object to a policy to pin it
+in the recording. In the editor enter just its `properties` array.
+A CLI `--policy` replaces the evaluation policy for that command.
+Replay always verifies the original recorded policy first.
+
+| Kind | Parameters | Pass condition |
+| --- | --- | --- |
+| `counter` | `target`, integer `expected` | Latest committed value equals expected, starting at zero |
+| `record-count` | `target`, nonnegative `expected` | Number of committed appends equals expected |
+| `required` / `forbidden` | `key` | At least one / no committed receipts for this operation |
+| `consistent-key` | `key` | Observed commits agree on action, target, policy and payload, with no rejected conflicting reuse |
+| `max-attempts` | `step`, `expected` from 0 to 5 | Attempt starts do not exceed the limit |
+| `terminal` | `state` | Workflow ended in the named state, `succeeded` or `failed` |
+
+For counters and record counts, optional `afterReceipt` selects the
+global one-based commit ordinal, inclusive. Omit it or use zero for
+the final state. An unreached checkpoint is inconclusive. Key
+consistency without a commit is also inconclusive. A rejected conflict
+is evidence of inconsistent intent even though the target protected
+its first mutation. Pair consistency with `at-most-one-commit` for a
+unique receipt per logical intent.
