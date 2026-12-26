@@ -217,7 +217,8 @@ func (s *simulation) release(a *attempt) {
 func (s *simulation) expireWork(j job) error {
 	a := j.work
 	step := s.scenario.Steps[j.step]
-	if _, err := s.settle("lease_timeout", step, a, actionResult{failure: "Attempt lease expired."}); err != nil {
+	accepted, err := s.settle("lease_timeout", step, a, actionResult{failure: "Attempt lease expired."})
+	if err != nil || !accepted {
 		return err
 	}
 	if !s.legacy {
@@ -368,11 +369,15 @@ func (s *simulation) settle(kind string, step Step, a *attempt, action actionRes
 	if kind == "lease_timeout" {
 		query = "DELETE FROM active WHERE step = ? AND attempt = ? AND token = ? AND lease_until <= ?"
 	}
-	// Token ownership is immutable for the lifetime of this simulation.
-	query += " AND ? = ?"
+	// The worker must own a known token before attempting the persisted fence.
 	var accepted bool
 	err := s.write(ev, func(tx *sql.Tx, e *Event) error {
-		result, err := tx.Exec(query, step.ID, a.number, a.token, s.now, a.worker, s.owners[a.token])
+		if owner, known := s.owners[a.token]; !known || owner != a.worker {
+			e.Kind = "stale_completion"
+			e.Message = "Completion rejected by worker ownership."
+			return nil
+		}
+		result, err := tx.Exec(query, step.ID, a.number, a.token, s.now)
 		if err != nil {
 			return err
 		}

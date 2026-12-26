@@ -19,3 +19,9 @@ on the tagged commit, the [Pages deployment](https://github.com/orivstelq/workfl
 and the archive's `wflab version`. Publication requires passing native
 checks on both platforms and independent verification of the downloads.
 The previous release and stopped workspace backups provide rollback.
+
+Final review added rejection of duplicate keys in browser-entered
+templates, an exact 64-bit browser round trip and a regression for
+expiry by the wrong worker. Ten local browser tests passed after
+these changes. [Pull request 2](https://github.com/orivstelq/workflow-failure-lab/pull/2)
+records checks for each revision.

@@ -103,11 +103,11 @@ async function render(focus = false) {
       const choices = new URLSearchParams(route.split("?")[1]);
       if (current()) renderCompare(runs, choices.get("left"), choices.get("right"), current);
     } else if (section === "scenarios" && id) {
-      const saved = await api(`/scenarios/${encodeURIComponent(id)}`);
-      if (current()) edit(saved.scenario, saved);
+      const [saved, library] = await Promise.all([api(`/scenarios/${encodeURIComponent(id)}`), api("/scenarios")]);
+      if (current()) {state.library = library; edit(saved.scenario, saved);}
     } else {
       const scenarios = await api("/scenarios");
-      if (current()) renderScenarios(scenarios);
+      if (current()) {state.library = scenarios; renderScenarios(scenarios);}
     }
     if (current() && focus) focusHeading();
   } catch (e) {
@@ -269,7 +269,7 @@ function drawEditor(draft) {
     draft.fromRun ? `Based on run ${short(draft.fromRun.id)}. Save a copy to run the revised policy.` : "Set the input, step order, and active fault profile.",
     actions(button(draft.fromRun ? "Back to run" : "All scenarios", () => go(back), "quiet", "back"), controls())),
   editorStatus(draft),
-  node("div", { class: "editor" }, workflow,
+  node("div", {class:"editing"}, scenarioRail(draft), node("div", { class: "editor" }, workflow,
     node("aside", { class: "panel pad stack", "aria-label": "Fault profiles" },
       node("div", { class: "editor-section" }, node("h2", {}, "Fault profiles"),
         button("Add profile", addProfile, "small", "add", { disabled: s.profiles.length >= limits.profiles })),
@@ -279,7 +279,7 @@ function drawEditor(draft) {
         (v) => { s.activeProfile = v; })),
       fieldMessage(draft, "profiles"), profiles,
       profiles.length ? null : muted("Add a profile to inject failures on specific attempts."),
-      assertionEditor(draft))),
+      assertionEditor(draft)))),
   node("div", { class: "editor-footer" }, controls()));
 }
 
@@ -319,6 +319,7 @@ function stepForm(draft, step, i) {
         const previous = step.id;
         step.id = v;
         label.lastChild.textContent = v || "Unnamed step";
+        root.querySelector('[data-jump="'+i+'"]').textContent=(i+1)+"  "+(v || "Unnamed step");
         for (const profile of s.profiles) {
           for (const fault of profile.faults) {
             if (fault.step === previous) fault.step = v;
@@ -407,6 +408,30 @@ function faultForm(draft, profile, fault, i, j) {
     }, "small quiet", "", { "aria-label": `Remove fault ${j+1} from profile ${i+1}` })));
 }
 
+// Keep the original JSON tokens through validation. JSON.parse by itself
+// would discard repeated keys before the Go decoder could reject them.
+function saveRequest(draft) {
+  const {input,steps,assertions,...base} = draft.scenario;
+  const compact = raw => raw.replace(/"(?:[^"\\]|\\.)*"|\s+/g, token => token.startsWith('"') ? token : "");
+  const object = (meta, fields) => JSON.stringify(meta).slice(0,-1) + "," + fields + "}";
+  const actions = steps.map(({value,...step},i)=>object(step,'"value":'+compact(draft.values[i])));
+  const fields = ['"input":'+compact(draft.inputText),'"steps":['+actions.join(",")+']'];
+  if (assertions) fields.push('"assertions":{"version":1,"properties":'+compact(draft.assertions)+'}');
+  return object({id:draft.saved?.id ?? "",revision:draft.saved?.revision ?? 0},'"scenario":'+object(base,fields.join(",")));
+}
+
+function scenarioRail(draft) {
+  const library=state.library ?? [];
+  return node("aside",{class:"library", "aria-label":"Experiment navigation"},
+    node("h2",{},"Scenarios"),
+    library.length ? library.map(item=>node("a",{href:"#scenarios/"+item.id,
+      "aria-current":item.id===draft.saved?.id?"page":null},item.scenario.name)) : muted("No saved scenarios"),
+    node("h2",{},"Steps"),
+    draft.scenario.steps.map((step,i)=>button((i+1)+"  "+step.id,()=>{
+      document.getElementById("field-steps-"+i+"-id").focus();
+    },"quiet small", "", {"data-jump":i})));
+}
+
 async function saveDraft(draft, run) {
   if (state.busy) return;
   draft.errors = new Map();
@@ -414,7 +439,10 @@ async function saveDraft(draft, run) {
   draft.alert = "";
   const s = draft.scenario;
   const parse = (path, value, apply) => {
-    try { apply(decode(value)); }
+    try {
+      if (new TextEncoder().encode(value).length > 512*1024) throw new Error();
+      apply(decode(value));
+    }
     catch { draft.errors.set(path, "Enter valid JSON."); }
   };
   if (draft.assertions.trim()) parse("assertions", draft.assertions, properties => { s.assertions = {version:1, properties}; });
@@ -443,7 +471,7 @@ async function saveDraft(draft, run) {
     root.querySelector('[aria-invalid="true"]')?.focus();
     return;
   }
-  if (new TextEncoder().encode(JSON.stringify(s)).length > limits.scenario) {
+  if (new TextEncoder().encode(saveRequest(draft)).length > limits.scenario + 1024) {
     draft.errors.set("scenario", "Scenario must fit in 64 KiB of JSON.");
     drawEditor(draft);
     focusHeading();
@@ -451,12 +479,13 @@ async function saveDraft(draft, run) {
   }
   const active = () => state.draft === draft;
   state.busy = true;
-  root.querySelectorAll("button").forEach((control) => { control.disabled = true; });
+  root.querySelectorAll("button, input, textarea, select").forEach((control) => { control.disabled = true; });
   let succeeded = false;
   try {
-    const saved = await api("/scenarios", { id: draft.saved?.id ?? "", revision: draft.saved?.revision ?? 0, scenario: s });
+    const saved = await api("/scenarios", saveRequest(draft));
     if (!active()) return;
     draft.saved = saved;
+    state.library = [saved, ...(state.library ?? []).filter(item => item.id !== saved.id)];
     state.dirty = false;
     if (run) {
       const detail = await api("/runs", { id: saved.id, revision: saved.revision });

@@ -178,3 +178,10 @@ textarea {resize:vertical}
  .nav-link {text-align:center;padding-inline:2px}
  .timeline .entry {gap:8px}
 }
+.editing {display:grid;grid-template-columns:240px minmax(0,1fr);gap:24px}
+.library {align-self:start;display:grid;gap:4px;border-top:1px solid var(--rule)}
+.library h2 {padding:16px 0 8px}
+.library a,.library .button {padding:8px;text-align:left;justify-content:start;border:0}
+.library [aria-current] {background:var(--selection);font-weight:600;text-decoration:none}
+.library .button {font-family:var(--mono);white-space:pre-wrap}
+@media(max-width:1099px){.editing {display:block}.library {display:none}}

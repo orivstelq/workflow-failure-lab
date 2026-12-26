@@ -163,3 +163,29 @@ func TestSignedExtremesAndAtomicRollback(t *testing.T) {
 		t.Fatal(count, err)
 	}
 }
+
+func TestRejectedExpirationCannotScheduleRetry(t *testing.T) {
+	stores, err := openRun(t.TempDir(), "rwc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stores.close()
+	s := basic()
+	if err := stores.start("test", "", s, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sim := simulation{runStores: stores, scenario: s, seq: 1, workers: make([]bool, 2)}
+	if err := sim.startAttempt(job{number: 1}); err != nil {
+		t.Fatal(err)
+	}
+	sim.now = s.Steps[0].TimeoutMS
+	before := len(sim.jobs)
+	foreign := attempt{number: 1, worker: 2, token: "lease-0001"}
+	if err := sim.expireWork(job{number: 1, work: &foreign}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := readEntries[Event](stores.engine, eventRows)
+	if err != nil || len(sim.jobs) != before || foreign.settled || !sim.workers[0] || !slices.Equal(kinds(events), []string{"run_started", "attempt_started", "stale_completion"}) {
+		t.Fatal(events, err)
+	}
+}

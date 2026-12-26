@@ -339,3 +339,27 @@ test("qualifies, checks explicit assertions and imports a verified recording",as
     await rm(tmp,{recursive:true,force:true});
   }
 });
+
+test("rejects ambiguous templates and preserves exact signed counters",async({page})=>{
+  const tmp=await mkdtemp(join(tmpdir(),"wflab-numbers-"));
+  const server=await start(tmp);
+  try {
+    await page.goto(server.url);
+    await control(page,"Open reservation example").click();
+    await field(page,"activeProfile").selectOption("");
+    await field(page,"input").fill('{"quantity":1,"quantity":2}');
+    await save(page);
+    await expect(page.getByRole("alert")).toContainText(/duplicate/i);
+    await field(page,"input").fill('{"quantity":9223372036854775807,"sku":"v 1","reservation":"two words"}');
+    await control(page,"Save & run").first().click();
+    await expect(page.getByText("Scheduler outcome",{exact:true}).locator("..")).toContainText("Succeeded");
+    const raw=execFileSync(binary,["inspect","--workspace",tmp,"--recording",new URL(page.url()).hash.split("/").at(-1)],{encoding:"utf8"});
+    expect(raw).toContain('"value":9223372036854775807');
+    expect(raw).toContain('"reservation":"two words"');
+    await control(page,"Receipt committed").first().click();
+    await expect(page.locator("#event-detail")).toContainText("9223372036854775807");
+  } finally {
+    await stop(server.child);
+    await rm(tmp,{recursive:true,force:true});
+  }
+});
