@@ -16,8 +16,8 @@ def run(args, cwd, env=None):
 
 def main():
     native = {("Darwin", "arm64"): "darwin_arm64", ("Linux", "x86_64"): "linux_amd64"}
-    if len(sys.argv) not in (3, 4) or sys.argv[1:3] != ["v0.2.0", native.get((platform.system(), platform.machine()))]:
-        sys.exit("Use package.sh v0.2.0 NATIVE_PLATFORM [OUTPUT_DIRECTORY].")
+    if len(sys.argv) not in (3, 4) or sys.argv[1:3] != ["v1.0.0", native.get((platform.system(), platform.machine()))]:
+        sys.exit("Use package.sh v1.0.0 NATIVE_PLATFORM [OUTPUT_DIRECTORY].")
     repo = Path(__file__).resolve().parents[1]
     if run(["git", "status", "--porcelain", "--untracked-files=normal"],repo).strip():
         sys.exit("Commit the source and package from a clean checkout.")
@@ -64,7 +64,22 @@ def main():
             licenses=sorted(p for p in Path(directory).iterdir() if p.is_file() and p.name.upper().startswith(("LICENSE","NOTICE","COPYING","COPYRIGHT","UNLICENSE")))
             if not licenses:sys.exit("Missing dependency license for "+module)
             for p in licenses:notices.append(f"{module} {version} / {p.name}\n".encode()+p.read_bytes())
+        # Components come from the exact GOOS/GOARCH build, excluding test tooling.
+        components=[{"type":"library","name":"Go standard library","version":meta["go"]},
+                    {"type":"library","name":"SQLite","version":meta["sqlite"]}]
+        for row in sorted(modules):
+            module,version,_=row.split(" ",2)
+            components.append({"type":"library","name":module,"version":version,
+                               "purl":f"pkg:golang/{module}@{version}"})
+        bom={"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
+             "metadata":{"component":{"type":"application","name":"wflab","version":meta["version"],
+                         "hashes":[{"alg":"SHA-256","content":hashlib.sha256(binary.read_bytes()).hexdigest()}],
+                         "properties":[{"name":"wflab:commit","value":rev},{"name":"wflab:platform","value":sys.argv[2]}]}},
+             "components":components}
         files={"wflab":binary.read_bytes(),"THIRD_PARTY_NOTICES.txt":b"\n\n".join(notices),"LICENSE":(src/"LICENSE").read_bytes(),"README.md":(src/"README.md").read_bytes(),"reservation.json":(src/"internal/lab/reservation.json").read_bytes()}
+        files["sbom.cdx.json"]=json.dumps(bom,sort_keys=True,indent=2).encode()+b"\n"
+        for name in ("INSTALL.md","CHANGELOG.md","SECURITY.md"):
+            files[name]=(src/name).read_bytes()
         for dirname in ("examples","docs"):
             for p in sorted((src/dirname).rglob("*")):
                 if p.is_file():files[p.relative_to(src).as_posix()]=p.read_bytes()

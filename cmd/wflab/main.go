@@ -20,7 +20,7 @@ import (
 	"github.com/orivstelq/workflow-failure-lab/internal/web"
 )
 
-const version = "0.2.0"
+const version = "1.0.0"
 
 var commit = "development"
 

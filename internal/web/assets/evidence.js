@@ -338,4 +338,3 @@ function investigation(recorded, review) {
     panel("Event details", detail)),
     invariantPanel(review, inspect));
 }
-
