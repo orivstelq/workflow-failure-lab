@@ -74,6 +74,12 @@ func New(store *lab.Workspace, host string) http.Handler {
 	mux.HandleFunc("GET /api/runs/{id}/recording", h.export)
 	mux.HandleFunc("GET /api/compare", h.compare)
 	mux.HandleFunc("POST /api/replay", limitExecutions(executionSlots, h.replay))
+	mux.HandleFunc("GET /api/suite", func(w http.ResponseWriter, _ *http.Request) {
+		d, err := lab.ExampleSuite()
+		h.respond(w, d, err)
+	})
+	mux.HandleFunc("POST /api/qualify", limitExecutions(executionSlots, h.qualify))
+	mux.HandleFunc("POST /api/import", limitExecutions(executionSlots, h.importRecording))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
@@ -82,13 +88,13 @@ func New(store *lab.Workspace, host string) http.Handler {
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("Cache-Control", "no-store")
 		origin := r.Header.Get("Origin")
-		if r.Host != h.host || origin != "" && origin != "http://"+h.host ||
+		if len(r.Header.Values("Origin")) > 1 || len(r.Header.Values("Sec-Fetch-Site")) > 1 || r.Host != h.host || origin != "" && origin != "http://"+h.host ||
 			r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			send(w, http.StatusForbidden, problem{Error: "Request must originate from this loopback workspace."})
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			if origin != "http://"+h.host || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-WFLab-Token")), []byte(h.token)) != 1 {
+			if len(r.Header.Values("X-WFLab-Token")) != 1 || len(r.Header.Values("Content-Type")) != 1 || origin != "http://"+h.host || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-WFLab-Token")), []byte(h.token)) != 1 {
 				send(w, http.StatusForbidden, problem{Error: "Workspace request protection rejected this request."})
 				return
 			}
@@ -139,27 +145,38 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &fields):
 		send(w, http.StatusUnprocessableEntity, problem{err.Error(), fields})
+	case errors.Is(err, lab.ErrInvalidRecording):
+		send(w, http.StatusUnprocessableEntity, problem{Error: err.Error()})
 	case errors.Is(err, lab.ErrNotFound):
 		send(w, http.StatusNotFound, problem{Error: err.Error()})
 	case errors.Is(err, lab.ErrConflict), errors.Is(err, lab.ErrIncomplete):
 		send(w, http.StatusConflict, problem{Error: err.Error()})
 	default:
-		log.Printf("workspace request failed: %v", err)
+		log.Printf("workspace request failed (%T)", err)
 		send(w, http.StatusInternalServerError, problem{Error: "The workspace operation failed. Check the server log."})
 	}
 }
 
-func readJSON(w http.ResponseWriter, r *http.Request, limit int, dst any) bool {
+func readBody(w http.ResponseWriter, r *http.Request, limit int) ([]byte, bool) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(limit)))
 	var large *http.MaxBytesError
 	if errors.As(err, &large) {
 		send(w, http.StatusRequestEntityTooLarge, problem{Error: "JSON request exceeds the size limit."})
-		return false
-	}
-	if err == nil {
-		err = lab.Decode(data, dst, limit)
+		return nil, false
 	}
 	if err != nil {
+		send(w, http.StatusBadRequest, problem{Error: "Could not read JSON request."})
+		return nil, false
+	}
+	return data, true
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, limit int, dst any) bool {
+	data, ok := readBody(w, r, limit)
+	if !ok {
+		return false
+	}
+	if err := lab.Decode(data, dst, limit); err != nil {
 		send(w, http.StatusBadRequest, problem{Error: err.Error()})
 		return false
 	}
@@ -264,4 +281,40 @@ func (h *handler) replay(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := lab.Replay(data)
 	h.respond(w, result, err)
+}
+
+func (h *handler) qualify(w http.ResponseWriter, r *http.Request) {
+	raw, ok := readBody(w, r, lab.MaxSuite)
+	if !ok {
+		return
+	}
+	d, err := lab.ParseSuite(raw)
+	if err != nil {
+		var fields lab.ValidationError
+		errors.As(err, &fields)
+		send(w, http.StatusUnprocessableEntity, problem{Error: err.Error(), Fields: fields})
+		return
+	}
+	report, err := lab.Qualify(r.Context(), d)
+	h.respond(w, report, err)
+}
+
+func (h *handler) importRecording(w http.ResponseWriter, r *http.Request) {
+	raw, ok := readBody(w, r, lab.MaxRecording)
+	if !ok {
+		return
+	}
+	run, report, err := h.store.Import(raw)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if !report.Verified {
+		send(w, http.StatusConflict, struct {
+			Error  string           `json:"error"`
+			Replay lab.ReplayResult `json:"replay"`
+		}{"Replay diverged. No run imported.", report})
+		return
+	}
+	send(w, http.StatusCreated, run.RunSummary)
 }

@@ -28,7 +28,7 @@ func fieldsOf(t reflect.Type) map[string]wireField {
 	}
 	f := map[string]wireField{}
 	required := t == reflect.TypeFor[Recording]() || t == reflect.TypeFor[Event]() ||
-		t == reflect.TypeFor[Outcome]() || t == reflect.TypeFor[Receipt]()
+		t == reflect.TypeFor[Outcome]() || t == reflect.TypeFor[Receipt]() || t == reflect.TypeFor[Finding]()
 	for _, field := range reflect.VisibleFields(t) {
 		if !field.IsExported() || field.Anonymous {
 			continue
@@ -69,7 +69,14 @@ func checkValue(d *jsontext.Decoder, t reflect.Type) error {
 		t = t.Elem()
 	}
 	if t == rawType || t.Kind() == reflect.Interface || t.Kind() == reflect.Map {
-		return d.SkipValue()
+		start := d.InputOffset()
+		if err := d.SkipValue(); err != nil {
+			return err
+		}
+		if d.InputOffset()-start > MaxScenario+16 {
+			return errors.New("embedded JSON value exceeds input limit")
+		}
+		return nil
 	}
 	k := d.PeekKind()
 	if k == 'n' {
@@ -102,7 +109,8 @@ func checkValue(d *jsontext.Decoder, t reflect.Type) error {
 		if _, err := d.ReadToken(); err != nil {
 			return err
 		}
-		for key, field := range fields {
+		for _, key := range sortedKeys(fields) {
+			field := fields[key]
 			if field.required && !seen[key] {
 				return fmt.Errorf("missing required evidence field %s", key)
 			}
@@ -113,7 +121,25 @@ func checkValue(d *jsontext.Decoder, t reflect.Type) error {
 		if _, err := d.ReadToken(); err != nil {
 			return err
 		}
-		for d.PeekKind() != ']' {
+		limit := 4096
+		switch t.Elem() {
+		case reflect.TypeFor[Receipt]():
+			limit = 240
+		case reflect.TypeFor[Finding](), reflect.TypeFor[Property]():
+			limit = 64
+		case reflect.TypeFor[Case](), reflect.TypeFor[Sweep]():
+			limit = MaxCases
+		case reflect.TypeFor[Step]():
+			limit = 24
+		case reflect.TypeFor[Profile]():
+			limit = 12
+		case reflect.TypeFor[Fault]():
+			limit = 40
+		}
+		for count := 0; d.PeekKind() != ']'; count++ {
+			if count >= limit {
+				return fmt.Errorf("array exceeds %d entries", limit)
+			}
 			if err := checkValue(d, t.Elem()); err != nil {
 				return err
 			}
