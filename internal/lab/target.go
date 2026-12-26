@@ -57,7 +57,7 @@ func (r runStores) apply(s Step, a attempt, now int64) (actionResult, error) {
 		err := tx.QueryRow("SELECT o.fingerprint, r.data FROM operations o JOIN receipts r ON r.seq = o.receipt WHERE o.key = ?", key).Scan(&prior, &body)
 		if err == nil {
 			if !bytes.Equal(prior, fingerprint) {
-				return actionResult{failure: "Idempotency key reused with different input."}, nil
+				return actionResult{failure: keyConflict}, nil
 			}
 			var receipt Receipt
 			var value map[string]any
@@ -155,3 +155,5 @@ func assertValue(db *sql.DB, target string, expected any) (actionResult, error) 
 	}
 	return actionResult{value: map[string]any{"value": actual}}, nil
 }
+
+const keyConflict = "Idempotency key reused with different input."

@@ -16,7 +16,7 @@ func TestCampaignReducesSameReceiptViolation(t *testing.T) {
 	s.Profiles[0].Faults = append(s.Profiles[0].Faults, Fault{Step: "log", Attempt: 1, Kind: BeforeAction, Boundary: boundaries[BeforeAction]})
 	// Without the stock rule, "complete" still fails. That other property
 	// alone must never be accepted as a reproduction of "once-stock".
-	p := Policy{1, []Property{{"once-stock", "at-most-one-commit", "stock"}, {"complete", "must-complete", ""}}}
+	p := Policy{1, []Property{{ID: "once-stock", Kind: "at-most-one-commit", Key: "stock"}, {ID: "complete", Kind: "must-complete", Key: ""}}}
 	original, _ := json.Marshal(s)
 	control := CampaignOptions{Seed: 931, Trials: 2, Shrink: 16}
 	run, err := RunCampaign(t.Context(), s, p, control)

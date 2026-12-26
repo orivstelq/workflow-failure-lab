@@ -2,6 +2,7 @@ package lab
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -50,15 +51,43 @@ type Outcome struct {
 }
 
 type Recording struct {
-	Version  int       `json:"version"`
-	Engine   string    `json:"engine"`
-	Scenario Scenario  `json:"scenario"`
-	Outcome  Outcome   `json:"outcome"`
-	Events   []Event   `json:"events"`
-	Receipts []Receipt `json:"receipts"`
+	ScenarioDigest string    `json:"scenarioDigest,omitempty"`
+	Findings       []Finding `json:"findings,omitempty"`
+	Version        int       `json:"version"`
+	Engine         string    `json:"engine"`
+	Scenario       Scenario  `json:"scenario"`
+	Outcome        Outcome   `json:"outcome"`
+	Events         []Event   `json:"events"`
+	Receipts       []Receipt `json:"receipts"`
 }
 
-const EngineVersion = "wflab-scheduler-v1"
+const (
+	LegacyEngine     = "wflab-scheduler-v1"
+	EngineVersion    = "wflab-scheduler-v2"
+	RecordingVersion = 2
+)
+
+func digest(value any) (string, error) {
+	b, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
+}
+
+func (r *Recording) seal() error {
+	if r.Engine == LegacyEngine {
+		r.Version = 1
+		return nil
+	}
+	var err error
+	r.ScenarioDigest, err = digest(r.Scenario)
+	if err != nil {
+		return err
+	}
+	r.Findings, err = Evaluate(*r, DefaultPolicy(r.Scenario))
+	return err
+}
 
 // ParseRecording validates the format and pinned scenario. Only Replay checks
 // whether executing that scenario produces the recorded evidence.
@@ -67,7 +96,8 @@ func ParseRecording(raw []byte) (Recording, error) {
 	if err := Decode(raw, &recorded, MaxRecording); err != nil {
 		return Recording{}, fmt.Errorf("%w: %v", ErrInvalidRecording, err)
 	}
-	if recorded.Version != SchemaVersion || recorded.Engine != EngineVersion {
+	legacy := recorded.Version == 1 && recorded.Engine == LegacyEngine
+	if !legacy && (recorded.Version != RecordingVersion || recorded.Engine != EngineVersion) {
 		return Recording{}, fmt.Errorf("%w: unsupported recording version or engine", ErrInvalidRecording)
 	}
 	if recorded.Outcome.Status != Succeeded && recorded.Outcome.Status != Failed {
@@ -75,6 +105,23 @@ func ParseRecording(raw []byte) (Recording, error) {
 	}
 	if err := Validate(recorded.Scenario); err != nil {
 		return Recording{}, err
+	}
+	if len(recorded.Events) > 4096 || len(recorded.Receipts) > 240 || len(recorded.Findings) > 64 {
+		return Recording{}, fmt.Errorf("%w: evidence limit exceeded", ErrInvalidRecording)
+	}
+	if legacy {
+		if recorded.Scenario.Assertions != nil || recorded.Findings != nil || recorded.ScenarioDigest != "" {
+			return Recording{}, fmt.Errorf("%w: v2 fields in legacy recording", ErrInvalidRecording)
+		}
+		for _, p := range recorded.Scenario.Profiles {
+			for _, f := range p.Faults {
+				if f.Kind == DuringAttempt {
+					return Recording{}, fmt.Errorf("%w: unknown legacy fault", ErrInvalidRecording)
+				}
+			}
+		}
+	} else if len(recorded.ScenarioDigest) != 64 || len(recorded.Findings) == 0 {
+		return Recording{}, fmt.Errorf("%w: missing scenario digest or findings", ErrInvalidRecording)
 	}
 	return recorded, nil
 }
@@ -126,6 +173,10 @@ type RecordingComparison struct {
 }
 
 type EvidenceComparison struct {
+	LeftBusiness         string         `json:"leftBusiness"`
+	RightBusiness        string         `json:"rightBusiness"`
+	LeftEngine           string         `json:"leftEngine"`
+	RightEngine          string         `json:"rightEngine"`
 	Settings             []Difference   `json:"settings"`
 	Attempts             []StepAttempts `json:"attempts"`
 	LeftReceipts         []Receipt      `json:"leftReceipts"`
@@ -158,7 +209,15 @@ func CompareRecordings(left, right Recording) RecordingComparison {
 }
 
 func compareEvidence(l, r Recording) EvidenceComparison {
+	verdict := func(r Recording) string {
+		fs, err := Evaluate(r, DefaultPolicy(r.Scenario))
+		if err != nil {
+			return "inconclusive"
+		}
+		return FindingsVerdict(fs)
+	}
 	c := EvidenceComparison{
+		LeftBusiness: verdict(l), RightBusiness: verdict(r), LeftEngine: l.Engine, RightEngine: r.Engine,
 		Settings: []Difference{}, Attempts: []StepAttempts{},
 		LeftReceipts: l.Receipts, RightReceipts: r.Receipts,
 		FirstTraceDifference: firstEvidenceDifference(l, r, false),

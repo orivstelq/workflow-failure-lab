@@ -312,6 +312,12 @@ func (r runStores) close() {
 }
 
 func (r runStores) start(id, scenarioID string, s Scenario, now time.Time) error {
+	return r.startVersion(id, scenarioID, s, now, EngineVersion)
+}
+func (r runStores) startVersion(id, scenarioID string, s Scenario, now time.Time, version string) error {
+	if version == LegacyEngine {
+		version = ""
+	}
 	body, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -327,7 +333,7 @@ func (r runStores) start(id, scenarioID string, s Scenario, now time.Time) error
 	if _, err := tx.Exec("INSERT INTO run (singleton, id, scenario_id, name, scenario, started, status) VALUES (1, ?, ?, ?, ?, ?, ?)", id, scenarioID, s.Name, body, now.Format(time.RFC3339Nano), Running); err != nil {
 		return err
 	}
-	if err := insertEvent(tx, Event{Seq: 1, Source: "engine", Kind: "run_started"}); err != nil {
+	if err := insertEvent(tx, Event{Seq: 1, Source: "engine", Kind: "run_started", Message: version}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -640,7 +646,16 @@ func (r runStores) readEvidence() (RunDetail, []byte, error) {
 	if err != nil {
 		return RunDetail{}, nil, err
 	}
-	observed := Recording{Version: SchemaVersion, Engine: EngineVersion, Scenario: pinned, Outcome: summary.Outcome, Events: events, Receipts: receipts}
+	version, engineVersion := RecordingVersion, EngineVersion
+	if len(events) == 0 || events[0].Kind != "run_started" {
+		return RunDetail{}, nil, errors.New("missing initial run event")
+	}
+	if events[0].Message == "" {
+		version, engineVersion = 1, LegacyEngine
+	} else if events[0].Message != EngineVersion {
+		return RunDetail{}, nil, errors.New("incompatible scheduler version")
+	}
+	observed := Recording{Version: version, Engine: engineVersion, Scenario: pinned, Outcome: summary.Outcome, Events: events, Receipts: receipts}
 	out := RunDetail{RunSummary: summary, Recording: observed}
 	switch summary.Outcome.Status {
 	case Running, Incomplete:
@@ -649,8 +664,12 @@ func (r runStores) readEvidence() (RunDetail, []byte, error) {
 		}
 		return out, nil, nil
 	case Succeeded, Failed:
-		var cached Recording
-		if err := Decode(blob, &cached, MaxRecording); err != nil {
+		if err := observed.seal(); err != nil {
+			return RunDetail{}, nil, err
+		}
+		out.Recording = observed
+		cached, err := ParseRecording(blob)
+		if err != nil {
 			return RunDetail{}, nil, err
 		}
 		if !equalJSON(observed, cached) {

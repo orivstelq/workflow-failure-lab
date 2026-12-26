@@ -12,7 +12,7 @@ func TestReceiptWitnessAndLeaseRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := DefaultPolicy(s)
-	p.Properties = append(p.Properties, Property{"leases", "fenced-acks", ""}, Property{"done", "must-complete", ""})
+	p.Properties = append(p.Properties, Property{ID: "leases", Kind: "fenced-acks", Key: ""}, Property{ID: "done", Kind: "must-complete", Key: ""})
 	fs, err := Evaluate(r, p)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func TestPriorReceiptAcrossSteps(t *testing.T) {
 }
 func TestPolicyBounds(t *testing.T) {
 	s, _ := Example()
-	for _, p := range []Policy{{}, {1, []Property{{"ok", "ack-has-receipt", "unknown"}}}, {1, []Property{{"ok", "must-complete", ""}, {"ok", "fenced-acks", ""}}}, {1, []Property{{"odd/file", "must-complete", ""}}}} {
+	for _, p := range []Policy{{}, {1, []Property{{ID: "ok", Kind: "ack-has-receipt", Key: "unknown"}}}, {1, []Property{{ID: "ok", Kind: "must-complete", Key: ""}, {ID: "ok", Kind: "fenced-acks", Key: ""}}}, {1, []Property{{ID: "odd/file", Kind: "must-complete", Key: ""}}}} {
 		if ValidatePolicy(s, p) == nil {
 			t.Fatal(p)
 		}

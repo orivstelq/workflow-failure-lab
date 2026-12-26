@@ -29,6 +29,7 @@ const (
 var identifier = regexp.MustCompile("^[A-Za-z][A-Za-z0-9_-]{0,39}$")
 
 type Scenario struct {
+	Assertions    *Policy        `json:"assertions,omitempty"`
 	Version       int            `json:"version"`
 	Name          string         `json:"name"`
 	Input         map[string]any `json:"input"`
@@ -65,6 +66,7 @@ type Fault struct {
 }
 
 const (
+	DuringAttempt     = "during_attempt"
 	BeforeAction      = "before_action"
 	CrashAfterCommit  = "crash_after_commit"
 	LostResponse      = "lost_response"
@@ -73,6 +75,7 @@ const (
 )
 
 var boundaries = map[string]string{
+	DuringAttempt:     "attempt",
 	BeforeAction:      "before_action",
 	CrashAfterCommit:  "after_commit",
 	LostResponse:      "before_ack",
@@ -196,6 +199,11 @@ func Validate(s Scenario) error {
 		}
 	}
 	add(s.ActiveProfile == "" || names[s.ActiveProfile], "activeProfile", "Choose an existing fault profile.")
+	if s.Assertions != nil {
+		if err := ValidatePolicy(s, *s.Assertions); err != nil {
+			add(false, "assertions", err.Error())
+		}
+	}
 	if len(problems) != 0 {
 		return problems
 	}
