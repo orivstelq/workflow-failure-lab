@@ -63,6 +63,8 @@ type attempt struct {
 }
 
 type simulation struct {
+	legacy bool
+	owners map[string]int
 	runStores
 	scenario              Scenario
 	jobs                  queue
@@ -75,7 +77,10 @@ type simulation struct {
 }
 
 func execute(stores runStores, scenario Scenario) (Recording, error) {
-	s := simulation{
+	return executeVersion(stores, scenario, EngineVersion)
+}
+func executeVersion(stores runStores, scenario Scenario, version string) (Recording, error) {
+	s := simulation{legacy: version == LegacyEngine,
 		runStores: stores, scenario: scenario, seq: 1,
 		workers: make([]bool, scenario.Workers), results: make(map[string]any),
 	}
@@ -155,6 +160,10 @@ func (s *simulation) startAttempt(j job) error {
 		a.failure = err.Error()
 	}
 	s.workers[slot] = true
+	if s.owners == nil {
+		s.owners = map[string]int{}
+	}
+	s.owners[a.token] = a.worker
 	e := s.event("engine", "attempt_started", step, a)
 	e.Message = fmt.Sprintf("Lease expires at %d ms.", a.lease)
 	err = s.write(e, func(tx *sql.Tx, _ *Event) error {
@@ -184,6 +193,9 @@ func (s *simulation) startAttempt(j job) error {
 			return err
 		}
 	}
+	if a.fault.Kind == DuringAttempt {
+		j.at = s.now + min(step.TimeoutMS, step.DurationMS)/2
+	}
 	if a.fault.Kind == BeforeAction {
 		j.at = s.now
 	}
@@ -205,8 +217,14 @@ func (s *simulation) release(a *attempt) {
 func (s *simulation) expireWork(j job) error {
 	a := j.work
 	step := s.scenario.Steps[j.step]
-	if _, err := s.settle("lease_timeout", step, a, actionResult{failure: "Attempt lease expired."}); err != nil {
+	accepted, err := s.settle("lease_timeout", step, a, actionResult{failure: "Attempt lease expired."})
+	if err != nil || !accepted {
 		return err
+	}
+	if !s.legacy {
+		if err := s.write(s.event("engine", "attempt_timed_out", step, a), nil); err != nil {
+			return err
+		}
 	}
 	if !a.freed && a.fault.Kind != LateCompletion {
 		s.release(a)
@@ -230,12 +248,23 @@ func (s *simulation) finishWork(j job) error {
 		}
 		return s.abort(j, cause)
 	}
+	if a.fault.Kind == DuringAttempt {
+		if err := s.write(s.event("simulator", "worker_failed", step, a), nil); err != nil {
+			return err
+		}
+		return s.abort(j, "Injected worker failure during attempt.")
+	}
 	count := 1
 	if a.fault.Kind == DuplicateDelivery {
 		count = 2
 	}
 	var result actionResult
 	for i := 0; i < count; i++ {
+		if !s.legacy {
+			if err := s.write(s.event("worker", "operation_started", step, a), nil); err != nil {
+				return err
+			}
+		}
 		current, err := s.apply(step, *a, s.now)
 		if err != nil {
 			return err
@@ -247,12 +276,19 @@ func (s *simulation) finishWork(j job) error {
 		switch {
 		case current.failure != "":
 			kind = "action_rejected"
-		case current.deduplicated:
+		case current.deduplicated && (s.legacy || a.fault.Kind != CrashAfterCommit && a.fault.Kind != LostResponse):
 			kind = "receipt_reused"
 		case a.fault.Kind == CrashAfterCommit:
 			kind = "worker_crash"
 		case a.fault.Kind == LostResponse:
 			kind = "response_lost"
+		}
+		if !s.legacy && current.deduplicated && kind != "receipt_reused" {
+			reused := s.event("simulator", "receipt_reused", step, a)
+			reused.Receipt = current.receipt
+			if err := s.write(reused, nil); err != nil {
+				return err
+			}
 		}
 		ev := s.event("simulator", kind, step, a)
 		ev.Receipt, ev.Message = current.receipt, current.failure
@@ -262,6 +298,13 @@ func (s *simulation) finishWork(j job) error {
 		}
 		if err := s.write(ev, nil); err != nil {
 			return err
+		}
+		if !s.legacy && kind != "worker_crash" && kind != "response_lost" {
+			response := s.event("worker", "response_received", step, a)
+			response.Receipt, response.Message = current.receipt, current.failure
+			if err := s.write(response, nil); err != nil {
+				return err
+			}
 		}
 	}
 	if a.settled {
@@ -326,8 +369,14 @@ func (s *simulation) settle(kind string, step Step, a *attempt, action actionRes
 	if kind == "lease_timeout" {
 		query = "DELETE FROM active WHERE step = ? AND attempt = ? AND token = ? AND lease_until <= ?"
 	}
+	// The worker must own a known token before attempting the persisted fence.
 	var accepted bool
 	err := s.write(ev, func(tx *sql.Tx, e *Event) error {
+		if owner, known := s.owners[a.token]; !known || owner != a.worker {
+			e.Kind = "stale_completion"
+			e.Message = "Completion rejected by worker ownership."
+			return nil
+		}
 		result, err := tx.Exec(query, step.ID, a.number, a.token, s.now)
 		if err != nil {
 			return err
@@ -343,7 +392,7 @@ func (s *simulation) settle(kind string, step Step, a *attempt, action actionRes
 		}
 		return err
 	})
-	if err == nil {
+	if err == nil && accepted {
 		a.settled = true
 	}
 	return accepted, err
@@ -376,18 +425,25 @@ func (s *simulation) write(e Event, update func(*sql.Tx, *Event) error) error {
 
 func (s *simulation) finish() (Recording, error) {
 	s.outcome.TimeMS = s.now
-	record := Recording{Version: SchemaVersion, Engine: EngineVersion, Scenario: s.scenario, Outcome: s.outcome}
+	engine := EngineVersion
+	if s.legacy {
+		engine = LegacyEngine
+	}
+	record := Recording{Version: RecordingVersion, Engine: engine, Scenario: s.scenario, Outcome: s.outcome}
 	var err error
-	record.Events, err = readEntries[Event](s.engine, "SELECT data FROM events ORDER BY seq")
+	record.Events, err = readEntries[Event](s.engine, eventRows)
 	if err != nil {
 		return record, err
 	}
-	record.Receipts, err = readEntries[Receipt](s.effects, "SELECT data FROM receipts ORDER BY seq")
+	record.Receipts, err = readEntries[Receipt](s.effects, receiptRows)
 	if err != nil {
 		return record, err
 	}
 	end := Event{Seq: s.seq + 1, TimeMS: s.now, Source: "engine", Kind: "run_" + s.outcome.Status, Message: s.outcome.Message}
 	record.Events = append(record.Events, end)
+	if err := record.seal(); err != nil {
+		return record, err
+	}
 	b, err := json.Marshal(record)
 	if err != nil {
 		return record, err
@@ -429,16 +485,24 @@ func Replay(raw []byte) (ReplayResult, error) {
 		return ReplayResult{}, err
 	}
 	defer r.close()
-	if err := r.start("", "", recorded.Scenario, time.Now().UTC()); err != nil {
+	if err := r.startVersion("", "", recorded.Scenario, time.Now().UTC(), recorded.Engine); err != nil {
 		return ReplayResult{}, err
 	}
-	observed, err := execute(r, recorded.Scenario)
+	observed, err := executeVersion(r, recorded.Scenario, recorded.Engine)
 	if err != nil {
 		return ReplayResult{}, err
 	}
-	mismatch := firstEvidenceDifference(recorded, observed, true)
+	var mismatch *Difference
+	if recorded.ScenarioDigest != observed.ScenarioDigest {
+		mismatch = &Difference{"scenarioDigest", recorded.ScenarioDigest, observed.ScenarioDigest}
+	} else {
+		mismatch = firstEvidenceDifference(recorded, observed, true)
+	}
 	if mismatch == nil && !equalJSON(recorded.Outcome, observed.Outcome) {
 		mismatch = &Difference{"outcome", recorded.Outcome, observed.Outcome}
+	}
+	if mismatch == nil && !equalJSON(recorded.Findings, observed.Findings) {
+		mismatch = &Difference{"findings", recorded.Findings, observed.Findings}
 	}
 	return ReplayResult{mismatch == nil, mismatch}, nil
 }

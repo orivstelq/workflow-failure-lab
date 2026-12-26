@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "properties": [
+    {"id": "reserve-once", "kind": "at-most-one-commit", "key": "reserve-stock"},
+    {"id": "reservation-receipt", "kind": "ack-has-receipt", "key": "reserve-stock"},
+    {"id": "current-owner", "kind": "fenced-acks"}
+  ]
+}

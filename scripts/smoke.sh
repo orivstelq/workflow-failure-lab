@@ -15,6 +15,23 @@ expected=$(basename "$archive" .tar.gz)
 binary="$checkout/$expected/wflab"
 scenario="$checkout/$expected/reservation.json"
 workspace="$checkout/workspace"
+install_dir="$checkout/$expected"
+for file in LICENSE THIRD_PARTY_NOTICES.txt INSTALL.md sbom.cdx.json; do test -s "$install_dir/$file"; done
+hash=$(shasum -a 256 "$binary" | cut -d' ' -f1)
+jq -e --arg hash "$hash" '.bomFormat == "CycloneDX" and .metadata.component.hashes[0].content == $hash and any(.components[]; .name=="modernc.org/sqlite")' "$install_dir/sbom.cdx.json"
+"$binary" example --suite | "$binary" qualify - | jq -e '.passed and (.results|length)==9 and .results[1].business=="violated" and .results[2].outcome.status=="failed"'
+"$binary" qualify --text "$install_dir/examples/qualification.json" | grep -F 'PASS  "exhaustion"'
+expect_exit() {
+ local expected_code="$1" actual_code=0
+ shift
+ "$binary" "$@" > "$checkout/stdout" 2>"$checkout/stderr" || actual_code=$?
+ test "$actual_code" = "$expected_code"
+ jq -e '.error | length > 0' "$checkout/stderr"
+}
+jq '.cases[0].expect.violations=[]' "$install_dir/examples/qualification.json" | expect_exit 5 qualify -
+expect_exit 2 validate "$install_dir/examples/qualification.json"
+expect_exit 1 validate "$checkout/not-found"
+
 
 case "$(uname -s):$(uname -m)" in
   Darwin:arm64) os=darwin; arch=arm64 ;;
@@ -23,7 +40,7 @@ case "$(uname -s):$(uname -m)" in
 esac
 
 "$binary" version | jq -e --arg commit "$commit" --arg os "$os" --arg arch "$arch" '
-  .commit == $commit and .version == "0.1.0" and .os == $os and .arch == $arch and
+  .commit == $commit and .version == "1.0.0" and .os == $os and .arch == $arch and
   .go == "go1.27.5" and .sqlite == "3.54.1" and
   .sqliteSourceId == "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
 '
@@ -52,6 +69,12 @@ second=$("$binary" run --workspace "$workspace" "$checkout/idempotent.json" | jq
     (.leftReceipts | length) == 3 and (.rightReceipts | length) == 2 and
     .settings[0].path == "scenario.steps[0].policy"'
 "$binary" replay "$checkout/recording.json" | jq -e '.verified'
+status=0
+"$binary" campaign --trials 2 --seed 42 --output "$checkout/witness" "$scenario" >"$checkout/report.json" || status=$?
+test "$status" = 5
+jq -e '.verdict == "violated" and .finding.receiptSeqs == [1,2]' "$checkout/report.json"
+"$binary" replay "$checkout/witness/recording.json" | jq -e '.verified'
+"$binary" check "$checkout/idempotent.json" | jq -e '.verdict == "passed"'
 
 # Export the idempotent run from an independent workspace. A regular file
 # blocks both workspace creation and scratch replay during comparison.
@@ -66,6 +89,10 @@ status=0
 failed=$(jq -er .id "$checkout/failure.json")
 "$binary" inspect --workspace "$checkout/other" --recording "$failed" > "$checkout/failed.json"
 
+"$binary" import --workspace "$checkout/import" "$left" | jq -e '.attempts == 3'
+jq '.events[1].worker = 99' "$left" | expect_exit 4 replay -
+jq '.version=3' "$left" | expect_exit 2 replay -
+expect_exit 6 check --recording "$checkout/failed.json"
 export WFLAB_WORKSPACE="$left/blocked" TMPDIR="$left/blocked"
 "$binary" compare --recordings "$left" "$right" > "$checkout/portable.json"
 jq -e --slurpfile saved "$checkout/saved.json" '

@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "name": "Reservation retry",
+  "baseline": {
+    "assertions": {
+      "version": 1,
+      "properties": [
+        {
+          "target": "available",
+          "expected": -1,
+          "id": "quantity",
+          "kind": "counter"
+        },
+        {
+          "id": "once",
+          "kind": "at-most-one-commit",
+          "key": "reserve-stock"
+        },
+        {
+          "target": "notifications",
+          "expected": 1,
+          "id": "notification",
+          "kind": "record-count"
+        },
+        {
+          "id": "leases",
+          "kind": "fenced-acks"
+        }
+      ]
+    },
+    "version": 1,
+    "name": "Reservation retry",
+    "input": {
+      "quantity": -1,
+      "reservation": "R104-51",
+      "sku": "R-104"
+    },
+    "workers": 2,
+    "steps": [
+      {
+        "id": "reserve-stock",
+        "action": "increment",
+        "target": "available",
+        "value": {
+          "$ref": "/input/quantity"
+        },
+        "policy": "idempotent",
+        "durationMs": 25,
+        "timeoutMs": 100,
+        "retryLimit": 1,
+        "backoffMs": 20
+      },
+      {
+        "id": "record-notification",
+        "action": "append",
+        "target": "notifications",
+        "value": {
+          "remaining": {
+            "$ref": "/steps/reserve-stock/value"
+          },
+          "reservation": {
+            "$ref": "/input/reservation"
+          },
+          "sku": {
+            "$ref": "/input/sku"
+          }
+        },
+        "policy": "idempotent",
+        "durationMs": 15,
+        "timeoutMs": 100,
+        "retryLimit": 0,
+        "backoffMs": 0
+      }
+    ],
+    "profiles": [],
+    "activeProfile": ""
+  },
+  "control": {
+    "workflow": "succeeded"
+  },
+  "cases": [
+    {
+      "name": "unprotected",
+      "faults": [
+        {
+          "step": "reserve-stock",
+          "attempt": 1,
+          "boundary": "before_ack",
+          "kind": "lost_response"
+        }
+      ],
+      "policies": {
+        "reserve-stock": "non-idempotent"
+      },
+      "expect": {
+        "workflow": "succeeded",
+        "violations": [
+          "quantity",
+          "once"
+        ]
+      }
+    },
+    {
+      "name": "exhaustion",
+      "faults": [
+        {
+          "step": "reserve-stock",
+          "attempt": 1,
+          "boundary": "before_action",
+          "kind": "before_action"
+        },
+        {
+          "step": "reserve-stock",
+          "attempt": 2,
+          "boundary": "attempt",
+          "kind": "during_attempt"
+        }
+      ],
+      "assertions": {
+        "version": 1,
+        "properties": [
+          {
+            "id": "no-stock",
+            "kind": "forbidden",
+            "key": "reserve-stock"
+          },
+          {
+            "id": "no-notification",
+            "kind": "forbidden",
+            "key": "record-notification"
+          },
+          {
+            "step": "reserve-stock",
+            "expected": 2,
+            "id": "limit",
+            "kind": "max-attempts"
+          }
+        ]
+      },
+      "expect": {
+        "workflow": "failed"
+      }
+    }
+  ],
+  "matrix": [
+    {
+      "steps": [
+        "reserve-stock"
+      ],
+      "attempts": [
+        1
+      ],
+      "kinds": [
+        "before_action",
+        "during_attempt",
+        "crash_after_commit",
+        "lost_response",
+        "duplicate_delivery",
+        "late_completion"
+      ],
+      "expect": {
+        "workflow": "succeeded"
+      }
+    }
+  ]
+}

@@ -167,7 +167,7 @@ func TestPersistedFenceRejectsMismatchedTokenAndExpiredLease(t *testing.T) {
 	if err := sim.startAttempt(job{number: 1}); err != nil {
 		t.Fatal(err)
 	}
-	cases := []attempt{{number: 2, token: "lease-0001"}, {number: 1, token: "lease-wrong"}, {number: 1, token: "lease-0001"}}
+	cases := []attempt{{number: 2, worker: 1, token: "lease-0001"}, {number: 1, worker: 1, token: "lease-wrong"}, {number: 1, worker: 1, token: "lease-0001"}, {number: 1, worker: 2, token: "lease-0001"}}
 	for i, a := range cases {
 		sim.now = int64(i)
 		if i == 2 {
@@ -190,7 +190,7 @@ func TestTimeoutAbortAndExhaustion(t *testing.T) {
 		s.Steps[0].DurationMS, s.Steps[0].RetryLimit = s.Steps[0].TimeoutMS, 0
 		r := executeTest(t, s)
 		got := kinds(r.Recording.Events)
-		want := []string{"run_started", "attempt_started", "lease_timeout", "work_aborted", "retry_exhausted", "run_failed"}
+		want := []string{"run_started", "attempt_started", "lease_timeout", "attempt_timed_out", "work_aborted", "retry_exhausted", "run_failed"}
 		if !slices.Equal(got, want) || r.Attempts != 1 || len(r.Recording.Receipts) != 0 || r.Outcome.Status != Failed {
 			t.Fatalf("events %v, outcome %v", got, r.Outcome)
 		}

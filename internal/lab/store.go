@@ -58,7 +58,7 @@ func safeDatabasePath(path string) error {
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
 			return fmt.Errorf("invalid database or journal file %s", filepath.Base(path+suffix))
 		}
 	}
@@ -69,6 +69,11 @@ func openDB(path, mode, schema string) (*sql.DB, error) {
 	if err := safeDatabasePath(path); err != nil {
 		return nil, err
 	}
+	if mode == "ro" {
+		if err := checkReadOnlyHeader(path); err != nil {
+			return nil, err
+		}
+	}
 	if mode == "rwc" {
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err == nil {
@@ -78,6 +83,10 @@ func openDB(path, mode, schema string) (*sql.DB, error) {
 		} else if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
 	}
 	address := url.URL{Scheme: "file", Path: path}
 	q := url.Values{"mode": {mode}, "_pragma": {"busy_timeout(5000)", "foreign_keys(ON)", "trusted_schema(OFF)"}}
@@ -91,39 +100,11 @@ func openDB(path, mode, schema string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if mode == "ro" {
-		return db, nil
-	}
-	if err := migrate(db, schema); err != nil {
+	if err := checkSchema(db, schema, mode == "rwc" && info.Size() == 0); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
-}
-
-func migrate(db *sql.DB, schema string) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var version int
-	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return err
-	}
-	switch version {
-	case 0:
-		if _, err := tx.Exec(schema); err != nil {
-			return err
-		}
-		if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
-			return err
-		}
-	case 1:
-	default:
-		return fmt.Errorf("unsupported database version %d", version)
-	}
-	return tx.Commit()
 }
 
 func SQLiteVersion() (string, string, error) {
@@ -138,29 +119,63 @@ func SQLiteVersion() (string, string, error) {
 }
 
 type Workspace struct {
-	path    string
-	catalog *sql.DB
+	path     string
+	catalog  *sql.DB
+	readOnly bool
 }
 
-func Open(path string) (*Workspace, error) {
+// Open initializes a workspace or recovers abandoned runs in an existing one.
+func Open(path string) (*Workspace, error) { return openWorkspace(path, false) }
+
+// OpenReadOnly opens an existing workspace without initialization or recovery.
+func OpenReadOnly(path string) (*Workspace, error) { return openWorkspace(path, true) }
+
+func openWorkspace(path string, readOnly bool) (*Workspace, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureDirectory(path); err != nil {
-		return nil, err
+	mode := "rwc"
+	if readOnly {
+		mode = "ro"
+		err = checkDirectory(path)
+	} else {
+		err = ensureDirectory(path)
 	}
-	if err := ensureDirectory(filepath.Join(path, "runs")); err != nil {
-		return nil, err
-	}
-	catalog, err := openDB(filepath.Join(path, "workspace.db"), "rwc", workspaceSchema)
 	if err != nil {
 		return nil, err
 	}
-	w := &Workspace{path, catalog}
-	if err := w.recover(); err != nil {
-		w.Close()
+	runs := filepath.Join(path, "runs")
+	err = checkDirectory(runs)
+	missingRuns := errors.Is(err, os.ErrNotExist)
+	if err != nil && (readOnly || !missingRuns) {
 		return nil, err
+	}
+	catalogPath := filepath.Join(path, "workspace.db")
+	if !readOnly && !missingRuns {
+		if _, err := os.Lstat(catalogPath); errors.Is(err, os.ErrNotExist) {
+			entries, err := os.ReadDir(runs)
+			if err != nil {
+				return nil, err
+			}
+			if len(entries) != 0 {
+				return nil, errors.New("workspace with runs is missing its catalog")
+			}
+		}
+	}
+	catalog, err := openDB(catalogPath, mode, workspaceSchema)
+	if err != nil {
+		return nil, err
+	}
+	w := &Workspace{path: path, catalog: catalog, readOnly: readOnly}
+	if !readOnly {
+		if err = ensureDirectory(runs); err == nil {
+			err = w.recover()
+		}
+		if err != nil {
+			w.Close()
+			return nil, err
+		}
 	}
 	return w, nil
 }
@@ -169,6 +184,10 @@ func ensureDirectory(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	return checkDirectory(dir)
+}
+
+func checkDirectory(dir string) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -188,6 +207,9 @@ func newID() string {
 }
 
 func (w *Workspace) Save(id string, revision int, s Scenario) (SavedScenario, error) {
+	if w.readOnly {
+		return SavedScenario{}, errors.New("workspace is read-only")
+	}
 	if err := Validate(s); err != nil {
 		return SavedScenario{}, err
 	}
@@ -274,7 +296,14 @@ func openRun(dir, mode string) (runStores, error) {
 		engine.Close()
 		return runStores{}, err
 	}
-	return runStores{engine, effects}, nil
+	r := runStores{engine, effects}
+	if mode != "rwc" {
+		if err := r.checkIdentity(filepath.Base(dir)); err != nil {
+			r.close()
+			return runStores{}, err
+		}
+	}
+	return r, nil
 }
 
 func (r runStores) close() {
@@ -283,8 +312,17 @@ func (r runStores) close() {
 }
 
 func (r runStores) start(id, scenarioID string, s Scenario, now time.Time) error {
+	return r.startVersion(id, scenarioID, s, now, EngineVersion)
+}
+func (r runStores) startVersion(id, scenarioID string, s Scenario, now time.Time, version string) error {
+	if version == LegacyEngine {
+		version = ""
+	}
 	body, err := json.Marshal(s)
 	if err != nil {
+		return err
+	}
+	if _, err := r.effects.Exec("INSERT INTO run_binding(singleton,id) VALUES(1,?)", id); err != nil {
 		return err
 	}
 	tx, err := r.engine.Begin()
@@ -295,7 +333,7 @@ func (r runStores) start(id, scenarioID string, s Scenario, now time.Time) error
 	if _, err := tx.Exec("INSERT INTO run (singleton, id, scenario_id, name, scenario, started, status) VALUES (1, ?, ?, ?, ?, ?, ?)", id, scenarioID, s.Name, body, now.Format(time.RFC3339Nano), Running); err != nil {
 		return err
 	}
-	if err := insertEvent(tx, Event{Seq: 1, Source: "engine", Kind: "run_started"}); err != nil {
+	if err := insertEvent(tx, Event{Seq: 1, Source: "engine", Kind: "run_started", Message: version}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -315,11 +353,13 @@ func (w *Workspace) runDir(id string) (string, error) {
 		return "", ErrNotFound
 	}
 	dir := filepath.Join(w.path, "runs", id)
-	info, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
-		return "", ErrNotFound
+	if err := checkDirectory(dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrNotFound
+		}
+		return "", err
 	}
-	return dir, err
+	return dir, nil
 }
 
 func (w *Workspace) runIDs() ([]string, error) {
@@ -349,6 +389,31 @@ func lockDir(path string) (*os.File, error) {
 }
 
 func (w *Workspace) Run(s Scenario, scenarioID string) (RunDetail, error) {
+	return w.run(s, scenarioID, EngineVersion)
+}
+
+// Import verifies the file before running its pinned scheduler into a new,
+// independent pair of stores. Existing runs are never resumed or replaced.
+func (w *Workspace) Import(raw []byte) (RunDetail, ReplayResult, error) {
+	result, err := Replay(raw)
+	if err != nil || !result.Verified {
+		return RunDetail{}, result, err
+	}
+	recorded, err := ParseRecording(raw)
+	if err != nil {
+		return RunDetail{}, result, err
+	}
+	detail, err := w.run(recorded.Scenario, "", recorded.Engine)
+	if err == nil && !equalJSON(detail.Recording, recorded) {
+		err = errors.New("imported execution disagrees with verified recording")
+	}
+	return detail, result, err
+}
+
+func (w *Workspace) run(s Scenario, scenarioID, version string) (RunDetail, error) {
+	if w.readOnly {
+		return RunDetail{}, errors.New("workspace is read-only")
+	}
 	if err := Validate(s); err != nil {
 		return RunDetail{}, err
 	}
@@ -368,7 +433,7 @@ func (w *Workspace) Run(s Scenario, scenarioID string) (RunDetail, error) {
 	if err != nil {
 		return RunDetail{}, err
 	}
-	err = r.start(id, scenarioID, s, time.Now().UTC())
+	err = r.startVersion(id, scenarioID, s, time.Now().UTC(), version)
 	// Close connections before moving their file paths.
 	r.close()
 	if err != nil {
@@ -382,7 +447,7 @@ func (w *Workspace) Run(s Scenario, scenarioID string) (RunDetail, error) {
 		return RunDetail{}, err
 	}
 	defer r.close()
-	if _, err := execute(r, s); err != nil {
+	if _, err := executeVersion(r, s, version); err != nil {
 		return RunDetail{}, errors.Join(err, r.interrupt())
 	}
 	return r.read()
@@ -498,7 +563,7 @@ func (w *Workspace) Runs() ([]RunSummary, error) {
 		if err != nil {
 			return nil, err
 		}
-		db, err := openDB(filepath.Join(dir, "engine.db"), "ro", "")
+		db, err := openDB(filepath.Join(dir, "engine.db"), "ro", engineSchema)
 		if err != nil {
 			return nil, err
 		}
@@ -507,95 +572,171 @@ func (w *Workspace) Runs() ([]RunSummary, error) {
 		if err != nil {
 			return nil, err
 		}
+		if s.ID != id {
+			return nil, errors.New("run directory and engine ID disagree")
+		}
 		out = append(out, s)
 	}
 	sortRuns(out)
 	return out, nil
 }
 
-func readEntries[T any](db *sql.DB, query string) ([]T, error) {
-	rows, err := db.Query(query)
+type rowsReader interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func readEntries[T Event | Receipt](db rowsReader, query string) ([]T, error) {
+	rows, err := db.Query(query, MaxRecording)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []T{}
+	remaining := MaxRecording
 	for rows.Next() {
+		var seq int
 		var data []byte
-		if err := rows.Scan(&data); err != nil {
+		if err := rows.Scan(&seq, &data); err != nil {
 			return nil, err
 		}
+		if len(data) == 0 || len(data) > remaining || seq != len(result)+1 || seq > 4096 {
+			return nil, errors.New("invalid stored evidence sequence or size")
+		}
+		remaining -= len(data)
 		var entry T
 		if err := Decode(data, &entry, MaxRecording); err != nil {
 			return nil, err
+		}
+		switch e := any(entry).(type) {
+		case Event:
+			if e.Seq != seq {
+				return nil, errors.New("stored event sequence disagrees with its row")
+			}
+		case Receipt:
+			if e.Seq != seq {
+				return nil, errors.New("stored receipt sequence disagrees with its row")
+			}
 		}
 		result = append(result, entry)
 	}
 	return result, rows.Err()
 }
 
+const eventRows = "SELECT seq, CASE WHEN length(data)<=? THEN data END FROM events ORDER BY seq"
+const receiptRows = "SELECT seq, CASE WHEN length(data)<=? THEN data END FROM receipts ORDER BY seq"
+
 func (r runStores) read() (RunDetail, error) {
-	summary, err := scanSummary(r.engine.QueryRow(summarySQL))
-	if err != nil {
-		return RunDetail{}, err
-	}
-	var blob, scenario []byte
-	if err := r.engine.QueryRow("SELECT recording, scenario FROM run").Scan(&blob, &scenario); err != nil {
-		return RunDetail{}, err
-	}
-	out := RunDetail{RunSummary: summary}
-	if len(blob) != 0 {
-		if err := Decode(blob, &out.Recording, MaxRecording); err != nil {
-			return out, err
-		}
-		// A run may finish between the two reads.
-		if summary.Outcome.Status == Running {
-			out.RunSummary, err = scanSummary(r.engine.QueryRow(summarySQL))
-		}
-		return out, err
-	}
-	out.Recording = Recording{Version: SchemaVersion, Engine: EngineVersion, Outcome: summary.Outcome}
-	out.Recording.Scenario, err = ParseScenario(scenario)
-	if err != nil {
-		return out, err
-	}
-	out.Recording.Events, err = readEntries[Event](r.engine, "SELECT data FROM events ORDER BY seq")
-	if err != nil {
-		return out, err
-	}
-	out.Recording.Receipts, err = readEntries[Receipt](r.effects, "SELECT data FROM receipts ORDER BY seq")
-	return out, err
+	detail, _, err := r.readEvidence()
+	return detail, err
 }
 
-func (w *Workspace) Inspect(id string) (RunDetail, error) {
+func (r runStores) readEvidence() (RunDetail, []byte, error) {
+	engine, err := r.engine.Begin()
+	if err != nil {
+		return RunDetail{}, nil, err
+	}
+	defer engine.Rollback()
+	summary, err := scanSummary(engine.QueryRow(summarySQL))
+	if err != nil {
+		return RunDetail{}, nil, err
+	}
+	var blob, scenario []byte
+	var recordingSize int
+	if err := engine.QueryRow("SELECT coalesce(length(recording),0), CASE WHEN length(recording)<=? THEN recording END, CASE WHEN length(scenario)<=? THEN scenario END FROM run", MaxRecording, MaxScenario).Scan(&recordingSize, &blob, &scenario); err != nil {
+		return RunDetail{}, nil, err
+	}
+	if recordingSize > MaxRecording {
+		return RunDetail{}, nil, errors.New("stored recording exceeds size limit")
+	}
+	pinned, err := ParseScenario(scenario)
+	if err != nil {
+		return RunDetail{}, nil, err
+	}
+	if summary.Name != pinned.Name {
+		return RunDetail{}, nil, errors.New("run name disagrees with its pinned scenario")
+	}
+	events, err := readEntries[Event](engine, eventRows)
+	if err != nil {
+		return RunDetail{}, nil, err
+	}
+	target, err := r.effects.Begin()
+	if err != nil {
+		return RunDetail{}, nil, err
+	}
+	defer target.Rollback()
+	receipts, err := readEntries[Receipt](target, receiptRows)
+	if err != nil {
+		return RunDetail{}, nil, err
+	}
+	version, engineVersion := RecordingVersion, EngineVersion
+	if len(events) == 0 || events[0].Kind != "run_started" {
+		return RunDetail{}, nil, errors.New("missing initial run event")
+	}
+	if events[0].Message == "" {
+		version, engineVersion = 1, LegacyEngine
+	} else if events[0].Message != EngineVersion {
+		return RunDetail{}, nil, errors.New("incompatible scheduler version")
+	}
+	observed := Recording{Version: version, Engine: engineVersion, Scenario: pinned, Outcome: summary.Outcome, Events: events, Receipts: receipts}
+	out := RunDetail{RunSummary: summary, Recording: observed}
+	switch summary.Outcome.Status {
+	case Running, Incomplete:
+		if len(blob) != 0 {
+			return RunDetail{}, nil, errors.New("unfinished run contains a completed recording")
+		}
+		return out, nil, nil
+	case Succeeded, Failed:
+		if err := observed.seal(); err != nil {
+			return RunDetail{}, nil, err
+		}
+		out.Recording = observed
+		cached, err := ParseRecording(blob)
+		if err != nil {
+			return RunDetail{}, nil, err
+		}
+		if !equalJSON(observed, cached) {
+			return RunDetail{}, nil, errors.New("cached recording disagrees with persisted run evidence")
+		}
+		started := 0
+		for _, e := range events {
+			if e.Kind == "attempt_started" {
+				started++
+			}
+		}
+		if summary.Finished == nil || started != summary.Attempts || len(events) == 0 || events[len(events)-1].Kind != "run_"+summary.Outcome.Status || events[len(events)-1].TimeMS != summary.Outcome.TimeMS {
+			return RunDetail{}, nil, errors.New("completed run summary disagrees with event stream")
+		}
+		if err := verifyTarget(target, receipts); err != nil {
+			return RunDetail{}, nil, err
+		}
+		return out, blob, nil
+	default:
+		return RunDetail{}, nil, errors.New("unrecognized stored run status")
+	}
+}
+
+func (w *Workspace) inspectEvidence(id string) (RunDetail, []byte, error) {
 	dir, err := w.runDir(id)
 	if err != nil {
-		return RunDetail{}, err
+		return RunDetail{}, nil, err
 	}
 	r, err := openRun(dir, "ro")
 	if err != nil {
-		return RunDetail{}, err
+		return RunDetail{}, nil, err
 	}
 	defer r.close()
-	return r.read()
+	return r.readEvidence()
+}
+
+func (w *Workspace) Inspect(id string) (RunDetail, error) {
+	detail, _, err := w.inspectEvidence(id)
+	return detail, err
 }
 
 func (w *Workspace) Export(id string) ([]byte, error) {
-	dir, err := w.runDir(id)
-	if err != nil {
-		return nil, err
-	}
-	db, err := openDB(filepath.Join(dir, "engine.db"), "ro", "")
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	var out []byte
-	if err := db.QueryRow("SELECT recording FROM run").Scan(&out); err != nil {
-		return nil, err
-	}
-	if len(out) == 0 {
+	_, blob, err := w.inspectEvidence(id)
+	if err == nil && len(blob) == 0 {
 		return nil, ErrIncomplete
 	}
-	return out, nil
+	return blob, err
 }
