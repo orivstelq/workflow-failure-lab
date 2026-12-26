@@ -1,0 +1,31 @@
+#overview {padding:0 clamp(16px,6vw,112px) 64px}
+.intro,.explain {display:flex;align-items:center;justify-content:space-between;gap:24px;padding:48px 0;flex-wrap:wrap}
+.intro h1 {font-size:clamp(2rem,4vw,3.25rem);line-height:1.1}
+.intro p,.explain p {font-size:1rem;color:var(--secondary);margin:12px 0 0}
+.intro .button {padding:10px 20px}
+figure {margin:0 0 48px}
+figure img {display:block;width:100%;height:auto;border:1px solid var(--rule)}
+figcaption {color:var(--secondary);margin-top:8px;font-size:.8125rem}
+.explain {border-top:1px solid var(--rule);align-items:start;justify-content:start;gap:4vw}
+.explain h2 {width:min(32%,340px);font-size:1.5rem;line-height:1.25}
+.explain>div {max-width:100%;display:grid;gap:16px}
+.explain p {margin:0}
+.explain pre {padding:16px}
+.demo-bar {display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-bottom:16px}
+.demo-bar label {display:grid;gap:4px}
+#demo .page-head {margin-bottom:12px}
+#demo .page-title p {max-width:66ch}
+#demo .status {background:var(--rail);padding:12px;display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center}
+#demo .status strong {font-family:var(--mono)}
+#demo .status a {margin-left:auto}
+#demo .steps,#demo .status {margin-bottom:12px}
+#comparison {margin-top:24px;scroll-margin:20px}
+#comparison .form-grid {margin-top:12px}
+@media(max-width:759px){
+ .explain h2 {width:100%}
+ .intro,.explain {padding:24px 0}
+ .demo-bar label {flex:1 1 140px}
+ #demo .status a {margin-left:0}
+}
+@media(max-width:480px){#navigation {grid-template-columns:repeat(2,1fr)}}
+@media(max-width:540px){.demo-bar label:first-child{flex-basis:100%}.demo-bar select{width:100%}}

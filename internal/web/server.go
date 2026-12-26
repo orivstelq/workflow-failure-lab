@@ -34,7 +34,7 @@ func New(store *lab.Workspace, host string) http.Handler {
 		{"/{$}", "index.html", "text/html; charset=utf-8"},
 		{"/app.js", "app.js", "text/javascript; charset=utf-8"},
 		{"/style.css", "style.css", "text/css; charset=utf-8"},
-		{"/trace.svg", "trace.svg", "image/svg+xml"},
+		{"/evidence.js", "evidence.js", "text/javascript; charset=utf-8"},
 	} {
 		mux.HandleFunc("GET "+a.path, func(w http.ResponseWriter, _ *http.Request) {
 			b, err := assets.ReadFile("assets/" + a.file)
@@ -64,6 +64,14 @@ func New(store *lab.Workspace, host string) http.Handler {
 		h.respond(w, result, err)
 	})
 	mux.HandleFunc("POST /api/scenarios", h.save)
+	mux.HandleFunc("POST /api/validate", func(w http.ResponseWriter, r *http.Request) {
+		raw, ok := readBody(w, r, lab.MaxScenario)
+		if !ok {
+			return
+		}
+		scenario, err := lab.ParseScenario(raw)
+		h.respond(w, scenario, err)
+	})
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, _ *http.Request) {
 		result, err := h.store.Runs()
 		h.respond(w, result, err)

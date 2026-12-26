@@ -281,3 +281,61 @@ test("failed run without a commit exposes inconclusive checks", async ({ page })
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+import {accessible} from "./accessibility.mjs";
+
+test("qualifies, checks explicit assertions and imports a verified recording",async({page},testInfo)=>{
+  const tmp=await mkdtemp(join(tmpdir(),"wflab-suite-"));
+  const server=await start(tmp);
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  try {
+    await page.goto(server.url);
+    await expect(control(page,"New scenario")).toBeVisible();
+    await accessible(page);
+    await page.getByRole("link",{name:"Qualification"}).click();
+    await control(page,"Run suite").click();
+    await expect(page.getByText(/9 of 9 qualified/)).toBeVisible();
+    await control(page,"unprotected").click();
+    await expect(page.getByText("quantity",{exact:true})).toBeVisible();
+    await accessible(page);
+    if(process.env.WFLAB_SCREENSHOTS && testInfo.project.name==="desktop"){
+      await page.screenshot({path:join(process.env.WFLAB_SCREENSHOTS,"qualification.png")});
+    }
+    const def=page.locator("#definition");
+    const initial=await def.inputValue();
+    const d=JSON.parse(initial);
+    d.cases[0].expect.violations=[];
+    await def.fill(JSON.stringify(d));
+    await control(page,"Run suite").click();
+    await expect(page.getByText(/8 of 9 qualified/)).toBeVisible();
+    const download=page.waitForEvent("download");
+    await control(page,"Export definition").click();
+    await download;
+    await page.getByRole("link",{name:"Experiments"}).click();
+    await control(page,"Open reservation example").click();
+    await control(page,"Add check").click();
+    await field(page,"assertions").fill('[{"id":"stock","kind":"counter","target":"available","expected":-1}]');
+    await accessible(page);
+    await control(page,"Save & run").first().click();
+    await expect(page.getByText("Expected -1 · Observed -2")).toBeVisible();
+    await accessible(page);
+    await control(page,"Next").click();
+    await expect(page.locator("#event-detail")).toContainText("Lease expired");
+    await control(page,"Previous").click();
+    await expect(page.locator("#event-detail")).toContainText("Worker crash");
+    await page.getByRole("link",{name:"Recordings"}).click();
+    await page.locator("#recording-file").setInputFiles(resolve("internal/lab/testdata/reservation-v1.json"));
+    await expect(page.getByText("wflab-scheduler-v1",{exact:true})).toBeVisible();
+    await control(page,"Verify replay").click();
+    await expect(page.getByText(/Replay verified/)).toBeVisible();
+    await page.setViewportSize({width:320,height:700});
+    await accessible(page);
+    await page.setViewportSize({width:720,height:510});
+    await accessible(page);
+    expect(errors).toEqual([]);
+  } finally {
+    await stop(server.child);
+    await rm(tmp,{recursive:true,force:true});
+  }
+});

@@ -4,28 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Workflow Failure Lab</title>
-  <link rel="icon" type="image/svg+xml" href="/trace.svg">
   <link rel="stylesheet" href="/style.css">
+  <script src="/evidence.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">Skip to workspace</a>
-  <div class="shell">
-    <aside class="sidebar">
-      <a class="brand" href="#scenarios">
-        <img src="/trace.svg" width="38" height="38" alt="">
-        <span>Workflow<span>Failure Lab</span></span>
-      </a>
-      <nav aria-label="Workspace" id="navigation"></nav>
-      <div class="sidebar-foot"><span class="local-dot"></span> Local workspace <span class="version">v0.2.0</span></div>
-    </aside>
-    <div class="body">
-      <header class="topbar"><span>Workspace</span><span aria-hidden="true">/</span><span id="crumb">Scenarios</span></header>
-      <main id="workspace" tabindex="-1" aria-busy="true">
-        <p class="muted">Opening workspace…</p>
-      </main>
-    </div>
-  </div>
+  <header class="mast">
+    <a class="brand" href="#scenarios">Workflow Failure Lab</a>
+    <nav aria-label="Workspace" id="navigation"></nav>
+    <span class="local">Local workspace</span>
+  </header>
+  <main id="workspace" tabindex="-1" aria-busy="true"><p class="muted">Opening workspace…</p></main>
   <div id="announcement" class="visually-hidden" role="status"></div>
   <input id="import-file" type="file" accept=".json,application/json" hidden>
 </body>

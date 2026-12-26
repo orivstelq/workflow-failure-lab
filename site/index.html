@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Test workflow retries in a deterministic local simulator. Inspect commits, verify business assertions and replay evidence.">
+<title>Workflow Failure Lab · Test workflows under failure</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="public.css">
+</head>
+<body>
+<a class="skip" href="#overview">Skip to overview</a>
+<header class="mast">
+<a class="brand" href="./">Workflow Failure Lab</a>
+<nav id="navigation" aria-label="Site">
+<a class="nav-link" aria-current="page" href="./">Overview</a>
+<a class="nav-link" href="demo/">Interactive Demo</a>
+<a class="nav-link" href="https://github.com/orivstelq/workflow-failure-lab#readme">Documentation</a>
+<a class="nav-link" href="https://github.com/orivstelq/workflow-failure-lab">GitHub</a>
+</nav>
+</header>
+<main id="overview">
+<section class="intro">
+<div><h1>Test workflows under failure.</h1>
+<p>Inject faults, inspect execution history and verify whether retries preserve business correctness.</p></div>
+<div class="actions"><a class="button primary" href="demo/">Try demo</a><a class="button" href="#install">Install</a></div>
+</section>
+<figure>
+<a href="inspector.png"><img width="1440" height="1020" src="inspector.png" alt="Local inspector showing a committed stock change, worker crash, lease expiry and retry. The workflow succeeded but violated its business invariant."></a>
+<figcaption>Local execution inspector · Select an event to trace the worker lease and committed receipts.</figcaption>
+</figure>
+<section class="explain"><h2>Did the retry commit twice?</h2>
+<div><p>Define an increment, a timeout and a retry limit. Lose the response after the first commit. Follow the lease expiry to the second attempt and check the final counter against the intended change.</p>
+<p>Switch on idempotency and compare receipts. Export a recording for isolated replay, or run the fault matrix in CI.</p>
+<a href="demo/">Inspect the recorded experiment</a></div></section>
+<section class="explain" id="install"><h2>Install locally</h2>
+<div><p>Download the archive for macOS arm64 or Linux amd64 and <code>SHA256SUMS</code> from the <a href="https://github.com/orivstelq/workflow-failure-lab/releases/tag/v1.0.0">v1.0.0 release</a>. In the download directory, run the following commands for macOS.</p>
+<pre>archive=wflab_v1.0.0_darwin_arm64.tar.gz
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &amp;&amp;
+tar -xzf "$archive" &amp;&amp; cd "${archive%.tar.gz}" &amp;&amp;
+./wflab example --suite | ./wflab qualify --text -</pre>
+<p>For Linux use <code>wflab_v1.0.0_linux_amd64.tar.gz</code> and <code>sha256sum -c -</code>. Launch the console with <code>./wflab serve</code> and open the printed loopback URL.</p>
+<a href="https://github.com/orivstelq/workflow-failure-lab/blob/main/INSTALL.md">Installation and troubleshooting</a></div></section>
+<section class="explain"><h2>Scope</h2><p>The lab models ordered steps against isolated SQLite targets. Virtual time, simulated workers and bounded fault schedules cannot establish how a live service will behave. Interrupted runs retain evidence for inspection. They cannot be resumed.</p></section>
+</main>
+</body></html>
