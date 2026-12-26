@@ -36,9 +36,11 @@ const usage = `Workflow Failure Lab
   wflab check [--policy POLICY.json] [--recording] INPUT.json
   wflab campaign [--policy POLICY.json] [--seed N] [--trials N] [--shrink N] [--output NEW_DIR] SCENARIO.json
   wflab compare --recordings LEFT.json RIGHT.json
+  wflab import [--workspace DIR] RECORDING.json
+  wflab qualify [--text] SUITE.json
   wflab replay RECORDING.json
   wflab version
-  wflab example
+  wflab example [--suite]
 
 Use - to read JSON from standard input. WFLAB_WORKSPACE sets the default directory.
 `
@@ -91,9 +93,9 @@ func execute(args []string) error {
 	f.SetOutput(io.Discard)
 	var path, saved string
 	var port int
-	var scenarios, recording, recordings bool
+	var scenarios, recording, recordings, suite, human bool
 	switch command {
-	case "serve", "run", "list", "inspect", "compare":
+	case "serve", "run", "list", "inspect", "compare", "import":
 		f.StringVar(&path, "workspace", os.Getenv("WFLAB_WORKSPACE"), "workspace directory")
 	}
 	switch command {
@@ -107,7 +109,11 @@ func execute(args []string) error {
 		f.BoolVar(&recording, "recording", false, "export a completed run recording")
 	case "compare":
 		f.BoolVar(&recordings, "recordings", false, "compare two exported recordings")
-	case "validate", "replay", "version", "example":
+	case "example":
+		f.BoolVar(&suite, "suite", false, "generate a qualification definition")
+	case "qualify":
+		f.BoolVar(&human, "text", false, "print a human-readable report")
+	case "validate", "replay", "version", "import":
 	default:
 		return usageError("unknown command " + command)
 	}
@@ -124,7 +130,7 @@ func execute(args []string) error {
 		if saved == "" {
 			expected = 1
 		}
-	case "validate", "inspect", "replay":
+	case "validate", "inspect", "replay", "import", "qualify":
 		expected = 1
 	case "compare":
 		expected = 2
@@ -140,7 +146,24 @@ func execute(args []string) error {
 			return err
 		}
 		return output(map[string]string{"version": version, "commit": commit, "go": runtime.Version(), "sqlite": sqlite, "sqliteSourceId": source, "os": runtime.GOOS, "arch": runtime.GOARCH})
+	case "qualify":
+		raw, err := load(f.Arg(0), lab.MaxSuite)
+		if err != nil {
+			return err
+		}
+		d, err := lab.ParseSuite(raw)
+		if err != nil {
+			return usageError(err.Error())
+		}
+		return qualify(d, human)
 	case "example":
+		if suite {
+			d, err := lab.ExampleSuite()
+			if err != nil {
+				return err
+			}
+			return output(d)
+		}
 		s, err := lab.Example()
 		if err != nil {
 			return err
@@ -200,6 +223,17 @@ func execute(args []string) error {
 			return err
 		}
 	}
+	var portable []byte
+	if command == "import" {
+		raw, err := load(f.Arg(0), lab.MaxRecording)
+		if err != nil {
+			return err
+		}
+		if _, err = lab.ParseRecording(raw); err != nil {
+			return recordingError(err)
+		}
+		portable = raw
+	}
 	open := lab.Open
 	if command == "list" || command == "inspect" || command == "compare" {
 		open = lab.OpenReadOnly
@@ -213,6 +247,18 @@ func execute(args []string) error {
 	switch command {
 	case "serve":
 		return serve(store, port)
+	case "import":
+		run, result, err := store.Import(portable)
+		if err != nil {
+			return recordingError(err)
+		}
+		if !result.Verified {
+			if err := output(result); err != nil {
+				return err
+			}
+			return commandError{4, "recording diverged and was not imported"}
+		}
+		return output(run.RunSummary)
 	case "run":
 		if saved != "" {
 			sc, err := store.Scenario(saved)

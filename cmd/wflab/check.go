@@ -180,3 +180,36 @@ func writeBundle(dir string, s lab.Scenario, p lab.Policy, r lab.CampaignResult)
 	}
 	return write("manifest.json", manifest)
 }
+
+func qualify(d lab.Suite, human bool) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	report, err := lab.Qualify(ctx, d)
+	if err != nil {
+		return err
+	}
+	if human {
+		fmt.Printf("%q  %s\n", report.Name, report.ID)
+		for _, r := range report.Results {
+			verdict := "FAIL"
+			if r.Passed {
+				verdict = "PASS"
+			}
+			fmt.Printf("%s  %q  workflow %s  business %s  %d virtual ms  %d attempts  %d commits\n", verdict, r.Name, r.Outcome.Status, r.Business, r.Outcome.TimeMS, r.Attempts, r.Commits)
+			for _, f := range r.Findings {
+				if f.Status != "passed" {
+					fmt.Printf("      %s %s  receipts %v  events %v\n", f.ID, f.Status, f.ReceiptSeqs, f.EventSeqs)
+				}
+			}
+			for _, f := range r.Unobserved {
+				fmt.Printf("      fault not observed on %s attempt %d (%s)\n", f.Step, f.Attempt, f.Kind)
+			}
+		}
+	} else if err := output(report); err != nil {
+		return err
+	}
+	if !report.Passed {
+		return commandError{5, "qualification expectations were not met"}
+	}
+	return nil
+}

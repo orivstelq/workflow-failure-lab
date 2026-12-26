@@ -389,6 +389,28 @@ func lockDir(path string) (*os.File, error) {
 }
 
 func (w *Workspace) Run(s Scenario, scenarioID string) (RunDetail, error) {
+	return w.run(s, scenarioID, EngineVersion)
+}
+
+// Import verifies the file before running its pinned scheduler into a new,
+// independent pair of stores. Existing runs are never resumed or replaced.
+func (w *Workspace) Import(raw []byte) (RunDetail, ReplayResult, error) {
+	result, err := Replay(raw)
+	if err != nil || !result.Verified {
+		return RunDetail{}, result, err
+	}
+	recorded, err := ParseRecording(raw)
+	if err != nil {
+		return RunDetail{}, result, err
+	}
+	detail, err := w.run(recorded.Scenario, "", recorded.Engine)
+	if err == nil && !equalJSON(detail.Recording, recorded) {
+		err = errors.New("imported execution disagrees with verified recording")
+	}
+	return detail, result, err
+}
+
+func (w *Workspace) run(s Scenario, scenarioID, version string) (RunDetail, error) {
 	if w.readOnly {
 		return RunDetail{}, errors.New("workspace is read-only")
 	}
@@ -411,7 +433,7 @@ func (w *Workspace) Run(s Scenario, scenarioID string) (RunDetail, error) {
 	if err != nil {
 		return RunDetail{}, err
 	}
-	err = r.start(id, scenarioID, s, time.Now().UTC())
+	err = r.startVersion(id, scenarioID, s, time.Now().UTC(), version)
 	// Close connections before moving their file paths.
 	r.close()
 	if err != nil {
@@ -425,7 +447,7 @@ func (w *Workspace) Run(s Scenario, scenarioID string) (RunDetail, error) {
 		return RunDetail{}, err
 	}
 	defer r.close()
-	if _, err := execute(r, s); err != nil {
+	if _, err := executeVersion(r, s, version); err != nil {
 		return RunDetail{}, errors.Join(err, r.interrupt())
 	}
 	return r.read()
